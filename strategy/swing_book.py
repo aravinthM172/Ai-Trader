@@ -4,7 +4,8 @@ Bot 2 -- the swing book (owner 2026-10-22).  Six swing rules on H4 / D1 bars tha
 
   G_pb    XAUUSD H4  ema20_pullback          stop 1 ATR   / target 6 ATR
   G_macd  XAUUSD H4  macd_zero_trend         stop 2 ATR   / target 6 ATR
-  G_dc    XAUUSD D1  donchian55_breakout     stop 1.5 ATR / target 4 ATR
+  G_dc    XAUUSD D1  donchian55_breakout     stop 1 ATR   / target 3 ATR   (owner 2026-10-22; was 1.5 / 4: +0.48R ->
+                                             +0.70R/trade since 2018; 1 / 3 on the other rules cut them, so not used)
   N_rsi2  NDX100 D1  rsi2_trend_dip          stop 2 ATR   / target 4 ATR   } one US-index dip trade at a time
   S_rsi2  SPX500 D1  rsi2_trend_dip          stop 2 ATR   / target 4 ATR   }  (slot "us_dip")
   E_rr    ETHUSD D1  role reversal + daily EMA200 side, stop under the retest (0.5-3 ATR), target 3R
@@ -46,7 +47,7 @@ class Component:
 COMPONENTS = [
     Component("G_pb", "XAUUSD", "H4", "ema20_pullback", 1.0, 6.0, "G_pb", 27_100_001),
     Component("G_macd", "XAUUSD", "H4", "macd_zero_trend", 2.0, 6.0, "G_macd", 27_100_002),
-    Component("G_dc", "XAUUSD", "D1", "donchian55_breakout", 1.5, 4.0, "G_dc", 27_100_003),
+    Component("G_dc", "XAUUSD", "D1", "donchian55_breakout", 1.0, 3.0, "G_dc", 27_100_003),
     Component("N_rsi2", "NDX100", "D1", "rsi2_trend_dip", 2.0, 4.0, "us_dip", 27_100_004),
     Component("S_rsi2", "SPX500", "D1", "rsi2_trend_dip", 2.0, 4.0, "us_dip", 27_100_005),
     Component("E_rr", "ETHUSD", "D1", "rr_trend", None, 3.0, "E_rr", 27_100_006),

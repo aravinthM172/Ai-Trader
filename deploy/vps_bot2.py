@@ -4,6 +4,7 @@
                with BOT2_LIVE_TRADING forced false (no order possible); prints what each component would do
   --install    the above, plus .env BOT2_LIVE_TRADING=false and the scheduled task "GoldAI Swing Bot" (at log-on,
                interactive, start_swing_bot.bat), started now -> runs in DRY RUN
+  --update     upload the three files again and restart Bot 2's loop (keeps its .env setting -- dry run stays dry run)
   --live       .env BOT2_LIVE_TRADING=true and restart Bot 2's loop (real orders from the next signal)    <- owner only
   --status     Bot 2 processes, status file, last log lines
   --stop       stop Bot 2's loop and disable its task (open Bot 2 positions keep their broker stop / target)
@@ -20,7 +21,7 @@ from winrm.protocol import Protocol
 
 REPO = Path(__file__).resolve().parents[1]
 FILES = ["strategy/swing_book.py", "execution/swing_bot.py", "start_swing_bot.bat"]
-MODE = next((a for a in sys.argv[1:] if a in ("--dry-pass", "--install", "--live", "--status", "--stop")), None)
+MODE = next((a for a in sys.argv[1:] if a in ("--dry-pass", "--install", "--update", "--live", "--status", "--stop")), None)
 if MODE is None:
     sys.exit(__doc__)
 
@@ -136,7 +137,7 @@ sh = p.open_shell()
 try:
     if "IDENTITY OK" not in run(p, sh, CHECK):
         sys.exit("NOT the FundedNext machine -- nothing changed.")
-    if MODE in ("--dry-pass", "--install"):
+    if MODE in ("--dry-pass", "--install", "--update"):
         for f in FILES:
             upload(p, sh, f)
         run(p, sh, INSTALL)
@@ -145,6 +146,9 @@ try:
     if MODE == "--install":
         run(p, sh, SET_ENV.replace("__VALUE__", "false"))
         run(p, sh, TASK)
+        run(p, sh, STATUS)
+    elif MODE == "--update":
+        run(p, sh, RESTART)
         run(p, sh, STATUS)
     elif MODE == "--live":
         run(p, sh, SET_ENV.replace("__VALUE__", "true"))
