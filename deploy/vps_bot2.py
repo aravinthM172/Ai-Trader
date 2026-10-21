@@ -6,6 +6,9 @@
                interactive, start_swing_bot.bat), started now -> runs in DRY RUN
   --update     upload the three files again and restart Bot 2's loop (keeps its .env setting -- dry run stays dry run)
   --live       .env BOT2_LIVE_TRADING=true and restart Bot 2's loop (real orders from the next signal)    <- owner only
+  --dashboard  install dashboard/data.py + dashboard/publisher.py (Bot 1 / Bot 2 labels, P/L by bot, Bot 2 buttons) after
+               checking the VPS copies equal commit 79b24f1 (the version they were changed from); restarts ONLY the
+               dashboard publisher (both bots keep running)
   --status     Bot 2 processes, status file, last log lines
   --stop       stop Bot 2's loop and disable its task (open Bot 2 positions keep their broker stop / target)
 Rollback: --stop, then delete the three files; .env backups are .env.bak.<time>.
@@ -14,6 +17,7 @@ Run:  VPS_PW=... python deploy/vps_bot2.py --dry-pass
 import base64
 import hashlib
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -21,7 +25,7 @@ from winrm.protocol import Protocol
 
 REPO = Path(__file__).resolve().parents[1]
 FILES = ["strategy/swing_book.py", "execution/swing_bot.py", "start_swing_bot.bat"]
-MODE = next((a for a in sys.argv[1:] if a in ("--dry-pass", "--install", "--update", "--live", "--status", "--stop")), None)
+MODE = next((a for a in sys.argv[1:] if a in ("--dry-pass", "--install", "--update", "--dashboard", "--live", "--status", "--stop")), None)
 if MODE is None:
     sys.exit(__doc__)
 
@@ -102,6 +106,27 @@ Get-Content logs\swing_bot.log -Tail 8 -ErrorAction SilentlyContinue
 """
 
 
+DASH_FILES = ["dashboard/data.py", "dashboard/publisher.py"]
+DASH_BASE = "79b24f1"
+DASH_INSTALL = r"""
+Set-Location C:\gold-ai-trader
+foreach ($f in @('dashboard\data.py', 'dashboard\publisher.py')) {
+  if (Test-Path "$f.new") { Copy-Item $f ("$f.bak." + (Get-Date -Format yyyyMMddHHmmss)); Move-Item "$f.new" $f -Force; 'installed ' + $f }
+}
+Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'python' -and $_.CommandLine -match 'dashboard\.publisher' } |
+  ForEach-Object { 'stopping publisher pid ' + $_.ProcessId; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+'waiting 90 s for start_dashboard_publisher.bat to restart it'
+Start-Sleep 90
+Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'python' -and $_.CommandLine -match 'dashboard\.publisher|execution\.(live_multi|swing_bot)' } |
+  ForEach-Object { 'proc ' + $_.ProcessId + ' started ' + $_.CreationDate.ToUniversalTime().ToString('MM-dd HH:mm:ss') + ' | ' + (('' + $_.CommandLine) -replace '.*python.exe"?\s*','') }
+Get-Content logs\dashboard_publisher.log -Tail 4 -ErrorAction SilentlyContinue
+"""
+
+
+def norm(b: bytes) -> bytes:
+    return b.replace(b"\r\n", b"\n")
+
+
 def run(p, sh, s, show=True):
     enc = base64.b64encode(("$ProgressPreference='SilentlyContinue'\n" + s).encode("utf-16-le")).decode()
     cid = p.run_command(sh, "powershell", ["-NoProfile", "-NonInteractive", "-EncodedCommand", enc])
@@ -147,6 +172,19 @@ try:
         run(p, sh, SET_ENV.replace("__VALUE__", "false"))
         run(p, sh, TASK)
         run(p, sh, STATUS)
+    elif MODE == "--dashboard":
+        for rel in DASH_FILES:
+            win = "C:\\gold-ai-trader\\" + rel.replace("/", "\\")
+            remote = base64.b64decode(run(p, sh, f"[Convert]::ToBase64String([IO.File]::ReadAllBytes('{win}'))", show=False).strip())
+            base = subprocess.run(["git", "-C", str(REPO), "show", f"{DASH_BASE}:{rel}"], capture_output=True, check=True).stdout
+            if norm(remote) != norm(base):
+                out = REPO / "deploy" / ("vps_current_" + rel.replace("/", "_"))
+                out.write_bytes(remote)
+                sys.exit(f"VPS {rel} differs from {DASH_BASE} -- nothing changed. Its copy: {out}")
+            print(f"{rel}: VPS copy == {DASH_BASE}")
+        for rel in DASH_FILES:
+            upload(p, sh, rel)
+        run(p, sh, DASH_INSTALL)
     elif MODE == "--update":
         run(p, sh, RESTART)
         run(p, sh, STATUS)
