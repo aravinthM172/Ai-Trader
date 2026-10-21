@@ -6,7 +6,7 @@ Cloud dashboard server (runs on the Oracle Cloud VM).  Python stdlib only.
   GET  /api/state   latest snapshot + equity history   (Basic auth)
   POST /api/tick    live bid/ask every few seconds       (Bearer token)
   GET  /api/tick    latest live prices                  (Basic auth)
-  POST /api/command start / pause / emergency stop / switch MT5 account from the page (Basic auth)
+  POST /api/command start / pause / emergency stop / switch MT5 account / Bot 2 start, pause, stop from the page (Basic auth)
   GET  /api/command status of the latest command        (Basic auth)
   GET  /api/command/next  pending command for the PC    (Bearer token)
   POST /api/command/ack   PC reports the result          (Bearer token)
@@ -41,7 +41,8 @@ MAX_BODY = 8 * 1024 * 1024
 _TICK: dict = {}                                  # latest live prices (memory only)
 _CMD: dict = {}                                   # latest bot command from the dashboard (memory only)
 CMD_TTL = 120                                     # seconds a command waits for the PC before expiring
-ACTIONS = ("start", "stop", "pause", "switch_account", "settings")
+ACTIONS = ("start", "stop", "pause", "switch_account", "settings", "bot2_start", "bot2_pause", "bot2_stop")
+BOT2_WORDS = {"bot2_start": "START", "bot2_pause": "PAUSE", "bot2_stop": "STOP"}      # Bot 2 only (execution/swing_bot.py)
 ACCOUNT_SIZES = ("6000", "15000", "25000", "50000", "100000", "200000")   # FundedNext Stellar 2-Step sizes (as dashboard/account_switch)
 SECRET_FIELDS = ("password",)                     # never returned to the page, wiped once the PC has it
 MAX_POINTS = 50_000
@@ -119,9 +120,10 @@ def new_command(body: dict) -> tuple[dict, str]:
     """Validate a command from the page -> (command, error)."""
     action, kind = body.get("action"), body.get("account_type")
     confirm = ("SWITCH REAL" if kind == "real" else "SWITCH") if action == "switch_account" \
-        else "APPLY" if action == "settings" else str(action).upper()
+        else "APPLY" if action == "settings" else BOT2_WORDS.get(action) or str(action).upper()
     if action not in ACTIONS or body.get("confirm") != confirm:
-        return {}, f"action must be start/pause/stop/switch_account/settings, confirmed with {confirm if action in ACTIONS else 'its word'}"
+        return {}, (f"action must be start/pause/stop/switch_account/settings/bot2_start/bot2_pause/bot2_stop, confirmed with "
+                    f"{confirm if action in ACTIONS else 'its word'}")
     cmd = {"id": f"{int(time.time() * 1000)}", "action": action, "force": bool(body.get("force")),
            "created": time.time(), "status": "pending", "message": "waiting for the trading PC"}
     if action == "switch_account":

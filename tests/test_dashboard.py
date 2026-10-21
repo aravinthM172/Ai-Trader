@@ -159,9 +159,10 @@ def test_command_flow_page_to_pc_and_back(monkeypatch):
 
 def test_publisher_execute_stop_and_start(tmp_path):
     from dashboard import publisher as pb
-    kill, flat = tmp_path / "K", tmp_path / "F"
-    st, msg = pb.execute_command({"action": "stop"}, kill=kill, flatten=flat, running=lambda: True)
+    kill, flat, b2f = tmp_path / "K", tmp_path / "F", tmp_path / "B2F"
+    st, msg = pb.execute_command({"action": "stop"}, kill=kill, flatten=flat, running=lambda: True, bot2_flatten=b2f)
     assert st == "done" and kill.exists() and "website emergency stop" in kill.read_text() and flat.exists()
+    assert b2f.exists()                          # the emergency stop closes Bot 2's trades too
     started = []
     st, msg = pb.execute_command({"action": "start"}, kill=kill, flatten=flat, running=lambda: False,
                                  start_task=lambda: started.append(1))
@@ -505,3 +506,32 @@ def test_crypto_page_linked_from_dashboard():
     html = (ca.HERE / "index.html").read_text(encoding="utf-8")
     assert 'href="/crypto"' in html and 'target="_blank"' in html
     assert "/api/airdrops" in (ca.HERE / "crypto.html").read_text(encoding="utf-8")
+
+
+def test_publisher_bot2_pause_stop_start_leave_bot1_alone(tmp_path):
+    from dashboard import publisher as pb
+    kill, flat, b2k, b2f = tmp_path / "K", tmp_path / "F", tmp_path / "B2K", tmp_path / "B2F"
+    kw = dict(kill=kill, flatten=flat, running=lambda: True, bot2_kill=b2k, bot2_flatten=b2f)
+    st, _ = pb.execute_command({"action": "bot2_pause"}, **kw)
+    assert st == "done" and b2k.exists() and not b2f.exists() and not kill.exists()
+    st, _ = pb.execute_command({"action": "bot2_stop"}, **kw)
+    assert st == "done" and b2k.exists() and b2f.exists() and not kill.exists() and not flat.exists()
+    started = []
+    kill.write_text("x  website pause")
+    st, msg = pb.execute_command({"action": "bot2_start"}, **kw, bot2_up=lambda: False, bot2_start=lambda: started.append(1))
+    assert st == "done" and not b2k.exists() and not b2f.exists() and started == [1]
+    assert kill.exists() and "main kill switch" in msg            # Bot 2's Start never clears the shared kill switch
+
+
+def test_publisher_labels_positions_by_bot():
+    from dashboard import publisher as pb
+    assert pb.bot_of(26_100_000 + 12345) == 1 and pb.bot_of(27_100_003) == 2 and pb.bot_of(0) == 0 and pb.bot_of(None) == 0
+
+
+def test_cloud_accepts_bot2_commands_with_their_words():
+    from dashboard import cloud_app as ca
+    for action, word in (("bot2_pause", "PAUSE"), ("bot2_stop", "STOP"), ("bot2_start", "START")):
+        cmd, err = ca.new_command({"action": action, "confirm": word})
+        assert not err and cmd["action"] == action
+        assert ca.new_command({"action": action, "confirm": action.upper()})[1]
+    assert ca.new_command({"action": "bot2_delete", "confirm": "BOT2_DELETE"})[1]

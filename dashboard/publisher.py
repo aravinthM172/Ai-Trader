@@ -34,6 +34,8 @@ TICK_SECONDS = float(os.getenv("DASHBOARD_TICK_SECONDS", 3))
 ROOT = Path(__file__).resolve().parents[1]
 KILL = ROOT / "state" / "KILL_SWITCH"
 FLATTEN = ROOT / "state" / "EMERGENCY_FLATTEN"          # read by execution/live_multi.py
+BOT2_KILL = ROOT / "state" / "BOT2_KILL_SWITCH"         # read by execution/swing_bot.py (Bot 2 only)
+BOT2_FLATTEN = ROOT / "state" / "BOT2_FLATTEN"
 PROTECTIVE = ("prop controls", "edge_monitor", "drawdown breaker")
 TICK_SYMBOLS = [x.strip() for x in os.getenv("MULTI_SYMBOLS", "BTCUSD.vx,XAUUSD.vx,DAX40.vx").split(",") if x.strip()]
 
@@ -104,17 +106,56 @@ def trader_running() -> bool:
         return False
 
 
-def execute_command(cmd: dict, *, kill=KILL, flatten=FLATTEN, start_task=None, running=trader_running) -> tuple[str, str]:
-    """Carry out a dashboard command on this PC.  Returns (status, message)."""
+def bot2_running() -> bool:
+    try:
+        import psutil
+        return any("execution.swing_bot" in " ".join(p.info["cmdline"] or []) for p in psutil.process_iter(["cmdline"]))
+    except Exception:
+        return False
+
+
+def _start_bot2() -> None:
+    import subprocess
+    subprocess.run(["schtasks", "/run", "/tn", "GoldAI Swing Bot"], capture_output=True, timeout=30)
+
+
+def execute_command(cmd: dict, *, kill=KILL, flatten=FLATTEN, start_task=None, running=trader_running,
+                    bot2_kill=BOT2_KILL, bot2_flatten=BOT2_FLATTEN, bot2_start=None, bot2_up=bot2_running) -> tuple[str, str]:
+    """Carry out a dashboard command on this PC.  Returns (status, message).  start / pause / stop act on both bots (Bot 2
+    obeys the shared kill switch); bot2_* act on Bot 2 (execution/swing_bot.py) only."""
     from datetime import datetime, timezone
     action = cmd.get("action")
+    stamp = datetime.now(timezone.utc).isoformat()
     if action == "stop":
         kill.parent.mkdir(exist_ok=True)
-        stamp = datetime.now(timezone.utc).isoformat()
         kill.write_text(stamp + "  website emergency stop\n", encoding="utf-8")
         flatten.write_text(stamp, encoding="utf-8")         # execution/live_multi.py closes all bot positions
-        log.warning("WEBSITE EMERGENCY STOP: kill switch set, trader closing all bot positions")
-        return "done", "Emergency stop: no new trades, and the trader is closing all open bot trades (within ~30 s)."
+        bot2_flatten.write_text(stamp, encoding="utf-8")    # Bot 2 too (live_multi may delete FLATTEN before Bot 2 sees it)
+        log.warning("WEBSITE EMERGENCY STOP: kill switch set, both bots closing their positions")
+        return "done", "Emergency stop: no new trades, and both bots are closing all their open trades (within ~60 s)."
+    if action == "bot2_pause":
+        bot2_kill.parent.mkdir(exist_ok=True)
+        bot2_kill.write_text(stamp + "  website pause (Bot 2)\n", encoding="utf-8")
+        log.warning("WEBSITE BOT 2 PAUSE")
+        return "done", "Bot 2 paused: no new Bot 2 trades. Its open trades keep their stop-loss / take-profit. Bot 1 unchanged."
+    if action == "bot2_stop":
+        bot2_kill.parent.mkdir(exist_ok=True)
+        bot2_kill.write_text(stamp + "  website stop (Bot 2)\n", encoding="utf-8")
+        bot2_flatten.write_text(stamp, encoding="utf-8")
+        log.warning("WEBSITE BOT 2 STOP: closing Bot 2 positions")
+        return "done", "Bot 2 stopped: no new Bot 2 trades, and its open trades are being closed (within ~60 s). Bot 1 unchanged."
+    if action == "bot2_start":
+        for f in (bot2_kill, bot2_flatten):
+            if f.exists():
+                f.unlink()
+        msg = "Bot 2 pause cleared."
+        if not bot2_up():
+            (bot2_start or _start_bot2)()
+            msg += " Bot 2 was not running -> started it."
+        if kill.exists():
+            msg += " The main kill switch is still on, so Bot 2 waits until you press Start."
+        log.warning("WEBSITE BOT 2 START: %s", msg)
+        return "done", msg
     if action == "pause":
         kill.parent.mkdir(exist_ok=True)
         kill.write_text(datetime.now(timezone.utc).isoformat() + "  website pause\n", encoding="utf-8")
@@ -176,6 +217,12 @@ def handle_command(url: str, token: str) -> bool:
     return True
 
 
+def bot_of(magic) -> int:
+    """1 = H1 bot (execution/live_multi magics 26_100_000..), 2 = swing book (27_100_001..), 0 = by hand / other."""
+    m = int(magic or 0)
+    return 1 if 26_100_000 <= m < 26_200_000 else 2 if 27_100_000 < m < 27_100_100 else 0
+
+
 def ticks(gw) -> dict:
     """Latest bid/ask per symbol (small, sent every few seconds for the live chart)."""
     out = {"time": time.time(), "symbols": {}}
@@ -185,7 +232,8 @@ def ticks(gw) -> dict:
         # floating P/L as MT5 shows it: equity - balance (includes swap, which position.profit leaves out)
         out["account"] = {"equity": acct.get("equity"), "balance": acct.get("balance"),
                           "floating": round(acct["equity"] - acct["balance"], 2), "open": len(pos)}
-        out["positions"] = [{"symbol": p["symbol"], "type": p["type"], "volume": p["volume"],
+        out["positions"] = [{"ticket": p.get("ticket"), "magic": p.get("magic"), "bot": bot_of(p.get("magic")),
+                             "symbol": p["symbol"], "type": p["type"], "volume": p["volume"],
                              "price_open": p["price_open"], "sl": p["sl"], "tp": p["tp"],
                              "profit": round(p["profit"] + p.get("swap", 0.0), 2)} for p in pos]
     except Exception:

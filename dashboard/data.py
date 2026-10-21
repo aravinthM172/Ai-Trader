@@ -25,7 +25,9 @@ S = ROOT / "state"
 FILES = dict(btc_status=R / "btc_live_status.json", multi_status=R / "multi_live_status.json",
              challenge=R / "challenge_status.json", edge=R / "edge_monitor_multi.json",
              btc_db=S / "btc_live_H1.sqlite", multi_db=S / "multi_live.sqlite",
-             notify_log=ROOT / "logs" / "notify.log", kill=S / "KILL_SWITCH")
+             notify_log=ROOT / "logs" / "notify.log", kill=S / "KILL_SWITCH",
+             bot2_status=R / "swing_bot_status.json", bot2_db=S / "swing_bot.sqlite", bot2_kill=S / "BOT2_KILL_SWITCH",
+             bot2_flatten=S / "BOT2_FLATTEN")
 SL_ATR, TP_ATR = 2.0, 6.0          # must match execution/live_multi.py (target 3 -> 6 ATR on 2026-10-08)
 _cache: dict = {}
 
@@ -395,12 +397,13 @@ def equity_curve(closed: list[dict], *, start_balance: float) -> list[dict]:
 def processes() -> dict:
     try:
         import psutil
-        found = {"live_multi": False, "btc_live": False, "watchdog": False, "mt5": False}
+        found = {"live_multi": False, "btc_live": False, "watchdog": False, "mt5": False, "swing_bot": False}
         for p in psutil.process_iter(["name", "cmdline"]):
             n, c = (p.info["name"] or "").lower(), " ".join(p.info["cmdline"] or []).lower()
             found["live_multi"] |= "live_multi" in c
             found["btc_live"] |= "run_live.py" in c
             found["watchdog"] |= "tools.watchdog" in c
+            found["swing_bot"] |= "execution.swing_bot" in c
             found["mt5"] |= n == "terminal64.exe"
         return found
     except Exception as e:
@@ -522,7 +525,18 @@ def gather() -> dict:
         "strength": symbol_strength(trades),
         "tests": tests_table(now=now),
         "bot_settings": _safe(bot_settings_view),
+        "bot2": _safe(bot2_view),
     }
+
+
+def bot2_view() -> dict:
+    """Bot 2 (execution/swing_bot.py): its status, trades and its own pause / close flags."""
+    st = _json(FILES["bot2_status"])
+    k = FILES["bot2_kill"]
+    return {"status": st, "age_min": _age_min(st),
+            "trades": _rows(FILES["bot2_db"], "SELECT * FROM trades ORDER BY opened_utc")[-100:],
+            "kill": k.read_text(encoding="utf-8").strip()[:200] if k.exists() else None,
+            "flatten": FILES["bot2_flatten"].exists()}
 
 
 def _safe(f):

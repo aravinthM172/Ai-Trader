@@ -104,7 +104,8 @@ main { max-width: 1840px; margin: 0 auto; padding: 14px 16px 24px; }
 .kpi::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--kpi-accent, transparent); }
 .kpi .kspark { position: absolute; right: 12px; bottom: 10px; width: 96px; height: 30px; opacity: .9; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; min-width: 0; box-shadow: var(--shadow); }
-.kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1400px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .kpi .label { color: var(--text-muted); font-size: 11.5px; font-weight: 500; text-transform: uppercase; letter-spacing: .05em; }
 .kpi .value { font-size: 24px; font-weight: 700; margin-top: 4px; letter-spacing: -.01em; }
 .kpi .sub { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
@@ -186,6 +187,18 @@ main { max-width: 1840px; margin: 0 auto; padding: 14px 16px 24px; }
 .pos-tag { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 5px; letter-spacing: .04em; }
 .pos-tag.buy { color: var(--up); background: color-mix(in srgb, var(--up) 15%, transparent); }
 .pos-tag.sell { color: var(--down); background: color-mix(in srgb, var(--down) 15%, transparent); }
+/* which bot owns a position / trade */
+.bot-tag { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 5px; letter-spacing: .02em; white-space: nowrap; }
+.bot-tag.b1 { color: var(--accent); background: var(--accent-soft); }
+.bot-tag.b2 { color: var(--serious); background: color-mix(in srgb, var(--serious) 15%, transparent); }
+.bot-tag.b0 { color: var(--text-muted); background: var(--surface-2); }
+.bot2-ctl { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.bot2-ctl .btn { padding: 3px 9px; font-size: 12px; }
+.bot2-ctl .bot-state { padding: 2px 9px; font-size: 11px; }
+.botpl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: baseline; margin-top: 6px; }
+.botpl .v { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 520px) { .botpl .v { font-size: 15px; } }
+.botpl .s { grid-column: 2; color: var(--text-muted); font-size: 11.5px; margin-top: -3px; }
 
 /* chart */
 .chart-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 8px; }
@@ -397,6 +410,12 @@ ul.list { margin: 0; padding-left: 18px; } ul.list li { margin: 4px 0; }
   </div>
   <div class="topbar-in" style="padding-top:0;gap:6px 10px">
     <div class="chips" id="chips"></div>
+    <span class="bot2-ctl" id="bot2Ctl" aria-label="Bot 2 (swing book) controls">
+      <span class="bot-tag b2">Bot 2</span><span class="bot-state" id="bot2State" role="status">…</span>
+      <button class="btn btn-start" id="b2Start" type="button" title="Bot 2 only: clear its pause and start it if needed">Start</button>
+      <button class="btn btn-pause" id="b2Pause" type="button" title="Bot 2 only: no new trades, open trades keep SL / TP">Pause</button>
+      <button class="btn btn-stop" id="b2Stop" type="button" title="Bot 2 only: no new trades and close its open trades">Stop &amp; close</button>
+    </span>
     <span class="spacer"></span>
     <span class="cmd-msg" id="cmdMsg" role="status"></span>
     <span class="small muted" id="updated"></span>
@@ -948,11 +967,65 @@ function botStatus(S) {
   if (m.mode !== "LIVE") return ["warning", "DRY-RUN", `no real orders${m.send_block_reason ? ": " + m.send_block_reason : ""}`];
   return ["good", "RUNNING", "taking trades"];
 }
+// which bot owns a position: 1 = H1 bot (magics 26_100_000..), 2 = swing book (27_100_001..), 0 = by hand / other
+function botOf(p) {
+  if (p && p.bot != null) return Number(p.bot);
+  const m = Number((p || {}).magic) || 0;
+  return m >= 26100000 && m < 26200000 ? 1 : m > 27100000 && m < 27100100 ? 2 : 0;
+}
+function botTag(p) { const b = botOf(p);
+  return el("span", { class: "bot-tag b" + b, title: b ? `opened by Bot ${b}` : "not opened by a bot" }, b ? `Bot ${b}` : "Manual"); }
+const botShort = (p) => { const b = botOf(p); return b ? `B${b}` : "M"; };
+// both bots' open positions from the snapshot (the live ticks replace them every few seconds)
+function openPositions() {
+  const b1 = (((S.multi || {}).status || {}).open_positions || []).map((p) => ({ ...p, bot: 1 }));
+  const b2 = ((((S.bot2 || {}).status) || {}).open_positions || []).map((p) => ({ ...p, bot: 2 }));
+  return [...b1, ...b2];
+}
+// both bots' trades, oldest first, tagged with the bot
+function allTrades() {
+  return [...(S.trades || []).map((t) => ({ ...t, bot: 1 })), ...(((S.bot2 || {}).trades) || []).map((t) => ({ ...t, bot: 2 }))]
+    .sort((a, b) => String(a.opened_utc).localeCompare(String(b.opened_utc)));
+}
+// Bot 2 one-word status (its own pause flag, the shared kill switch, its process and mode)
+function bot2Status(S) {
+  const b = S.bot2 || {}, st = b.status || {}, p = S.processes || {};
+  if (!b.status && !p.swing_bot) return ["unknown", "NOT INSTALLED", "Bot 2 has not reported"];
+  if (!p.swing_bot) return ["critical", "OFF", "Bot 2 is not running — press its Start"];
+  if (b.flatten) return ["critical", "CLOSING", "closing Bot 2's trades"];
+  if (b.kill) return ["warning", "PAUSED", "Bot 2 paused from the dashboard — open trades keep SL / TP"];
+  if (S.kill_switch) return ["warning", "PAUSED", "main kill switch on (pauses both bots)"];
+  if (b.age_min != null && b.age_min > 5) return ["critical", "NOT UPDATING", `Bot 2's last pass was ${b.age_min.toFixed(0)} min ago`];
+  if (st.mode !== "LIVE") return ["warning", "DRY-RUN", `no real orders${st.send_block_reason ? ": " + st.send_block_reason : ""}`];
+  return ["good", "RUNNING", "Bot 2 taking trades"];
+}
+function renderBot2Status() {
+  const [lvl, word, why] = bot2Status(S), b = $("bot2State"); if (!b) return;
+  b.className = "bot-state s-" + lvl; b.textContent = word; b.title = why;
+}
+// realised P/L per bot this challenge (closed trades since the challenge started) -- open P/L is added live
+let botClosed = { 1: { net: 0, n: 0 }, 2: { net: 0, n: 0 } };
+function botClosedPL() {
+  const since = ((S.challenge || {}).started_utc) || "";
+  const out = { 1: { net: 0, n: 0 }, 2: { net: 0, n: 0 } };
+  for (const t of allTrades()) if (t.closed_utc && t.closed_utc >= since && out[t.bot]) { out[t.bot].net += Number(t.pnl_usd) || 0; out[t.bot].n += 1; }
+  return out;
+}
+function setBotPL(positions) {
+  for (const b of [1, 2]) {
+    const mine = positions.filter((p) => botOf(p) === b);
+    const open = mine.reduce((a, p) => a + (Number(p.profit) || 0) + (Number(p.swap) || 0), 0);
+    const c = botClosed[b], v = $("botPL" + b), sub = $("botPL" + b + "Sub"); if (!v) continue;
+    v.replaceChildren(plSpan(c.net + open));
+    sub.textContent = `closed ${plText(c.net)} (${c.n}) · open ${plText(open)} (${mine.length})`;
+  }
+}
 function renderBotStatus() {
   const [lvl, word, why] = botStatus(S), a = (S.market || {}).account || {};
   const b = $("botState"); b.className = "bot-state s-" + lvl; b.textContent = word;
   const acct = a.login ? ` · ${a.login} (${[a.server, (a.type || "").toUpperCase()].filter(Boolean).join(", ")})` : "";
   $("botWhy").textContent = why + acct;
+  renderBot2Status();
 }
 
 function renderHeader() {
@@ -965,6 +1038,7 @@ function renderHeader() {
   c.append(p.watchdog ? chip("good", "watchdog") : chip("warning", "no watchdog"));
   c.append(p.mt5 ? chip("good", "MT5") : chip("critical", "MT5 closed"));
   if (p.btc_live) c.append(chip("warning", "BTC-only bot also running"));
+  if (S.bot2) c.append(p.swing_bot ? chip("good", "bot 2") : chip("critical", "bot 2 stopped"));
   const m = (S.multi || {}).status || {};
   c.append(m.mode === "LIVE" ? chip("good", "live orders") : chip("warning", `dry-run${m.send_block_reason ? ": " + m.send_block_reason : ""}`));
   const a = (S.market || {}).account || {};
@@ -1015,12 +1089,19 @@ function renderTiles() {
   if (series.length > 1) { const sp = sparkline(series, "kspark"); eqTile.append(sp);
     eqTile.style.setProperty("--kpi-accent", series[series.length - 1] >= series[0] ? "var(--up)" : "var(--down)"); }
   T.append(eqTile);
-  const openPos = ((S.multi || {}).status || {}).open_positions || [];
+  const openPos = openPositions();
   const openPL = openPos.reduce((s, p) => s + (Number(p.profit) || 0) + (Number(p.swap) || 0), 0);
   const plTile = kpi("Open P/L · live", "", `${openPos.length} open trade${openPos.length === 1 ? "" : "s"}`, "liveOpenPL");
   plTile.style.setProperty("--kpi-accent", openPL >= 0 ? "var(--up)" : "var(--down)");
   T.append(plTile);
   setPL("liveOpenPL", openPL);
+  botClosed = botClosedPL();
+  const bt = el("div", { class: "card kpi" }, el("div", { class: "label" }, "P/L by bot · this challenge"),
+    el("div", { class: "botpl" }, ...[1, 2].flatMap((b) => [botTag({ bot: b }), el("span", { class: "v", id: "botPL" + b }, "–"),
+      el("span", { class: "s", id: "botPL" + b + "Sub" }, "")])));
+  bt.title = "closed trades since the challenge started + open trades now";
+  T.append(bt);
+  setBotPL(openPos);
   if (ch) {
     const base = ch.phase_start_balance, tgt = ch.target_usd, eq = a.equity ?? base;
     const prog = tgt && base ? 100 * (eq - base) / (tgt - base) : null;
@@ -1070,11 +1151,11 @@ function updatePosLabels(positions, quotes) {
       const L = c.posLines.find((x) => x.ticket === p.ticket) || c.posLines.find((x) => x.type === p.type);
       if (L) {                                    // each applyOptions repaints the chart: only when the label really changed
         const opt = (line, o) => { const k = JSON.stringify(o); if (line && line._k !== k) { line._k = k; line.applyOptions(o); } };
-        opt(L.entry, { title: `${p.type} ${p.volume}  ${plText(pl)}`, color: pl >= 0 ? css("--good") : css("--critical") });
+        opt(L.entry, { title: `${botShort(p)} ${p.type} ${p.volume}  ${plText(pl)}`, color: pl >= 0 ? css("--good") : css("--critical") });
         opt(L.sl, { title: risk != null ? `SL −$${fmt(risk)}` : "SL" });
         opt(L.tp, { title: reward != null ? `TP +$${fmt(reward)}` : "TP" });
       }
-      badge.push([pl > 0 ? "pl-pos" : pl < 0 ? "pl-neg" : "pl-flat", `${p.type === "BUY" ? "▲" : "▼"} ${p.type} ${p.volume} · ${plText(pl)}`]);
+      badge.push([pl > 0 ? "pl-pos" : pl < 0 ? "pl-neg" : "pl-flat", `${botShort(p)} ${p.type === "BUY" ? "▲" : "▼"} ${p.type} ${p.volume} · ${plText(pl)}`]);
     }
     const key = JSON.stringify(badge);
     if (c.badgeKey !== key) {
@@ -1185,7 +1266,7 @@ function renderSidePositions(positions, quotes) {
     const nowPct = now ? at(now) : null, entryPct = at(p.price_open);
     const r = now && p.sl ? (buy ? now - p.price_open : p.price_open - now) / Math.abs(p.price_open - p.sl) : null;
     const row = el("div", { class: "sp-row" + (p.symbol === sym ? " sel" : ""), "data-sym": p.symbol, role: "button", tabindex: "0", "aria-label": `Show ${short(p.symbol)} on the chart` },
-      el("div", { class: "sp-sym" }, short(p.symbol), el("span", { class: "pos-tag " + (buy ? "buy" : "sell") }, p.type)),
+      el("div", { class: "sp-sym" }, short(p.symbol), el("span", { class: "pos-tag " + (buy ? "buy" : "sell") }, p.type), botTag(p)),
       el("div", { class: "sp-pl " + (pl > 0 ? "pl-pos" : pl < 0 ? "pl-neg" : "pl-flat") }, plText(pl)),
       el("div", { class: "sp-meta" }, `${p.volume} lots @ ${px(p.price_open)}${now ? " · now " + px(now) : ""}`),
       el("div", { class: "sp-r" }, r == null ? "" : `${r >= 0 ? "+" : "−"}${fmt(Math.abs(r), 2)} R`),
@@ -1247,7 +1328,7 @@ function renderHud(positions, account) {
   H.replaceChildren(x, el("div", { class: "muted small hud-grip", title: "Drag to move · double-click to reset" }, `⠿ Open P/L · ${positions.length} trade${positions.length === 1 ? "" : "s"}`),
     el("div", { class: "pl-big " + (open > 0 ? "pl-pos" : open < 0 ? "pl-neg" : "pl-flat") }, plText(open)),
     el("div", { class: "hud-pos" }, ...positions.flatMap((p) => { const v = (Number(p.profit) || 0) + (Number(p.swap) || 0);
-      return [el("span", {}, `${p.type === "BUY" ? "▲" : "▼"} ${short(p.symbol)} ${p.volume}`), plSpan(v)]; })),
+      return [el("span", {}, `${p.type === "BUY" ? "▲" : "▼"} ${botShort(p)} ${short(p.symbol)} ${p.volume}`), plSpan(v)]; })),
     el("div", { class: "dim" }, ...kv("Equity", money(eq)), ...kv("Balance", money(account.balance)),
       ...(rm ? [...kv("Challenge", `${rm.pct >= 0 ? "+" : "−"}${fmt(Math.abs(rm.pct))} % · ${money(Math.max(0, rm.toTarget))} to target`),
                 ...kv("Room today", money(rm.today)), ...kv("Total room", money(rm.total))] : []),
@@ -1272,7 +1353,7 @@ function liveChallenge(eq) {
 
 // watchlist: live price, 24 h change, signal progress (3 rule pips) and open position per market
 function renderWatchlist() {
-  const all = (S.market || {}).symbols || {}, open = ((S.multi || {}).status || {}).open_positions || [];
+  const all = (S.market || {}).symbols || {}, open = openPositions();
   const W = $("watchlist"); W.innerHTML = "";
   for (const [s, d] of Object.entries(all)) {
     const r = (d && d.readiness) || {}, cs = (d && d.candles) || [];
@@ -1283,7 +1364,8 @@ function renderWatchlist() {
       ...["rsi", "momentum", "trend"].map((k) => el("span", {class: "pip" + (conds[k] ? (side === "BUY" ? " on-buy" : " on-sell") : "")})));
     const pos = open.find((p) => p.symbol === s);
     const row = el("div", {class: "wl-row", role: "button", tabindex: "0", "data-sym": s, "aria-label": `Show ${short(s)} in the selected chart`},
-      el("div", {class: "wl-sym"}, short(s), pos ? el("span", {class: "pos-tag " + (pos.type === "BUY" ? "buy" : "sell")}, pos.type) : ""),
+      el("div", {class: "wl-sym"}, short(s), ...open.filter((p) => p.symbol === s).map((p) =>
+        el("span", {class: "pos-tag " + (p.type === "BUY" ? "buy" : "sell"), title: `Bot ${botOf(p) || "?"} ${p.type}`}, `${botShort(p)} ${p.type}`))),
       sparkline(cs.slice(-48).map((b) => b.close)),
       el("div", {class: "wl-px mono", id: `px-${s}`}, last == null ? "–" : fmt(last, dec(last))),
       el("div", {class: "wl-meta"}, pips, r.decision && r.decision !== "HOLD" ? el("strong", {style: `color:var(${r.decision === "BUY" ? "--up" : "--down"})`}, r.decision)
@@ -1325,7 +1407,7 @@ function renderCharts() {
 function fillPane(i) {
   const c = P[i]; if (!c) return;
   const s = c.cfg.sym, tf = c.cfg.tf, d = (((S.market || {}).symbols || {})[s]) || {}, r = d.readiness || {};
-  const openAll = ((S.multi || {}).status || {}).open_positions || [];
+  const openAll = openPositions();
   c.cpx.textContent = d.bid != null ? fmt(d.bid, dec(d.bid)) : "";
   c.sig.replaceChildren(r.decision && r.decision !== "HOLD" ? sideTag(r.decision)
     : el("span", { class: "small muted", title: "signal rules met on the last closed hour" }, r.closest_side ? `${r.met}/3 ${r.closest_side.toLowerCase()}` : ""));
@@ -1359,10 +1441,10 @@ function fillPane(i) {
     const step = TF_SEC[tf] || 3600;
     const bucket = (iso) => Math.floor((Date.parse(iso) / 1000 - c.off) / step) * step + c.off;
     const marks = [];
-    for (const t of (S.trades || []).filter((t) => t.symbol === s)) {
+    for (const t of allTrades().filter((t) => t.symbol === s)) {
       const buy = t.direction === "BUY";
       marks.push({ time: bucket(t.opened_utc), position: buy ? "belowBar" : "aboveBar", color: buy ? css("--up") : css("--down"),
-        shape: buy ? "arrowUp" : "arrowDown", text: `${t.direction} ${t.volume}` });
+        shape: buy ? "arrowUp" : "arrowDown", text: `B${t.bot} ${t.direction} ${t.volume}` });
       if (t.closed_utc) {
         const lab = exitLabel(t);
         marks.push({ time: bucket(t.closed_utc), position: buy ? "aboveBar" : "belowBar",
@@ -1377,7 +1459,7 @@ function fillPane(i) {
     c.posLines = [];
     if (IND.levels) {
       for (const p of pos) {                     // labels get live $ P/L / risk / reward in updatePosLabels()
-        c.posLines.push({ ticket: p.ticket, type: p.type, entry: line(p.price_open, `${p.type} ${p.volume}`, 0, css("--accent")),
+        c.posLines.push({ ticket: p.ticket, type: p.type, entry: line(p.price_open, `${botShort(p)} ${p.type} ${p.volume}`, 0, css("--accent")),
           sl: p.sl ? line(p.sl, "SL", 2, css("--critical")) : null, tp: p.tp ? line(p.tp, "TP", 2, css("--good")) : null });
       }
       if (!pos.length && r.plan) { line(r.plan.entry, `next ${r.plan.side}?`, 1); line(r.plan.sl, "plan SL", 1); line(r.plan.tp, "plan TP", 1); }
@@ -1401,10 +1483,10 @@ function renderNext() {
   const d = ((S.market || {}).symbols || {})[sym] || {}, r = d.readiness || {};
   if (r.error || d.error) { N.append(el("div", {class: "muted"}, r.error || d.error)); return; }
   const fired = r.decision && r.decision !== "HOLD";
-  const pos = (((S.multi || {}).status || {}).open_positions || []).find((p) => p.symbol === sym);
+  const pos = openPositions().find((p) => p.symbol === sym);
   N.append(el("div", {class: "big-signal"}, short(sym), fired ? sideTag(r.decision) : el("span", {class: "muted", style: "font-weight:500;font-size:14px"}, "no signal")));
   N.append(el("div", {class: "small muted", style: "margin:2px 0 8px"}, `bar ${dtm(r.signal_bar_utc)} · closest ${r.closest_side} (${r.met}/3)`));
-  if (pos) N.append(el("div", {class: "small", style: "margin-bottom:8px"}, "Open: ", sideTag(pos.type), ` ${pos.volume} lots @ ${px(pos.price_open)} · `,
+  if (pos) N.append(el("div", {class: "small", style: "margin-bottom:8px"}, "Open: ", botTag(pos), " ", sideTag(pos.type), ` ${pos.volume} lots @ ${px(pos.price_open)} · `,
     plSpan((Number(pos.profit) || 0) + (Number(pos.swap) || 0))));
   const names = { rsi: `RSI14 ${r.closest_side === "BUY" ? "≥ 60" : "≤ 40"} (now ${fmt(r.rsi, 1)})`,
     momentum: `8-bar momentum ${r.closest_side === "BUY" ? "up" : "down"}`, trend: `price ${r.closest_side === "BUY" ? "above" : "below"} EMA96` };
@@ -1440,7 +1522,7 @@ function positionsTable(pos, quotes) {
     const prog = span && now ? 100 * (buy ? now - p.sl : p.sl - now) / span : null;
     return { ...p, profit: (Number(p.profit) || 0) + (Number(p.swap) || 0), now, toSL, toTP, prog };
   });
-  return table(rows, [["symbol", "Market", (v) => el("strong", {}, short(v))], ["type", "Side", sideTag], ["volume", "Lots", null, 1],
+  return table(rows, [["bot", "Bot", (v, r) => botTag(r)], ["symbol", "Market", (v) => el("strong", {}, short(v))], ["type", "Side", sideTag], ["volume", "Lots", null, 1],
     ["price_open", "Entry", px, 1], ["now", "Now", px, 1],
     ["sl", "Stop", (v, r) => el("span", {class: "pl-neg"}, `${px(v)}${r.toSL != null ? "  · " + fmt(r.toSL, dec(r.toSL)) + " away" : ""}`), 1],
     ["tp", "Target", (v, r) => el("span", {class: "pl-pos"}, `${px(v)}${r.toTP != null ? "  · " + fmt(r.toTP, dec(r.toTP)) + " away" : ""}`), 1],
@@ -1515,16 +1597,17 @@ function renderPaneTabs(counts) {
 }
 function showPane() { for (const [k] of PANES) $("pane-" + k).hidden = k !== pane; }
 function renderTables() {
-  const pos = ((S.multi || {}).status || {}).open_positions || [];
+  const pos = openPositions();
   const quotes = Object.fromEntries(Object.entries((S.market || {}).symbols || {}).map(([k, v]) => [k, { bid: v.bid, ask: v.ask }]));
   $("positions").replaceChildren(positionsTable(pos, quotes));
   $("posNote").textContent = pos.length ? "" : "no open trades";
-  const all = S.trades || [], closed = all.filter((t) => t.closed_utc);
+  const all = allTrades(), closed = all.filter((t) => t.closed_utc);
   const n = (l) => closed.filter((t) => exitLabel(t) === l).length;
-  const net = closed.reduce((a, t) => a + (Number(t.pnl_usd) || 0), 0);
-  $("tradesSummary").textContent = `${closed.length} closed · ${n("TP hit")} TP hit · ${n("SL hit")} SL hit · ${n("closed")} closed early · net ${plText(net)}`;
+  const net = (b) => closed.filter((t) => !b || t.bot === b).reduce((a, t) => a + (Number(t.pnl_usd) || 0), 0);
+  $("tradesSummary").textContent = `${closed.length} closed · ${n("TP hit")} TP hit · ${n("SL hit")} SL hit · ${n("closed")} closed early · ` +
+    `net ${plText(net())} (Bot 1 ${plText(net(1))} · Bot 2 ${plText(net(2))})`;
   const tr = [...all].reverse().slice(0, 30);
-  $("trades").replaceChildren(table(tr, [["opened_utc", "Opened", (v) => v ? dtm(v) : "–"],
+  $("trades").replaceChildren(table(tr, [["bot", "Bot", (v, r) => botTag(r)], ["opened_utc", "Opened", (v) => v ? dtm(v) : "–"],
     ["closed_utc", "Closed", (v) => v ? dtm(v) : "–"], ["symbol", "Market", (v) => el("strong", {}, short(v))],
     ["direction", "Side", sideTag], ["volume", "Lots", null, 1], ["entry", "Entry", px, 1],
     ["sl", "Stop", (v) => el("span", {class: "pl-neg"}, px(v)), 1], ["tp", "Target", (v) => el("span", {class: "pl-pos"}, px(v)), 1],
@@ -1744,9 +1827,9 @@ function render() {
     try { f(); } catch (e) { console.error(f.name, e); }
 }
 function renderLivePL() {                        // from the snapshot; loadTick refreshes it every few seconds
-  const pos = ((S.multi || {}).status || {}).open_positions || [], a = (S.market || {}).account || {};
+  const pos = openPositions(), a = (S.market || {}).account || {};
   const quotes = Object.fromEntries(Object.entries((S.market || {}).symbols || {}).map(([k, v]) => [k, { bid: v.bid, ask: v.ask }]));
-  updatePosLabels(pos, quotes); renderHud(pos, a); renderSidePositions(pos, quotes);
+  updatePosLabels(pos, quotes); renderHud(pos, a); renderSidePositions(pos, quotes); setBotPL(pos);
 }
 async function load() {
   try { const r = await fetch("/api/state", {cache: "no-store"}); S = await r.json(); render(); }
@@ -1772,6 +1855,7 @@ async function loadTick() {
       updatePosLabels(T.positions, T.symbols);
       renderSidePositions(T.positions, T.symbols);
       if (T.account) renderHud(T.positions, T.account);
+      setBotPL(T.positions);
     }
     $("liveTag").textContent = fresh ? "Live" : ageS !== null ? `prices ${fmt(ageS / 60, 0)} min old` : "no live prices";
     $("liveTag").classList.toggle("on", fresh);
@@ -1805,18 +1889,26 @@ async function loadTick() {
 }
 // ---- bot controls: command -> cloud -> trading PC (polls every 3 s) ----
 let pendingAction = null;
+const CMD_WORD = (a) => ({ bot2_start: "START", bot2_pause: "PAUSE", bot2_stop: "STOP" })[a] || String(a || "").toUpperCase();
 function askConfirm(action) {
   pendingAction = action; $("confirmBox").hidden = false; $("confirmInput").value = "";
-  $("confirmInput").placeholder = "type " + action.toUpperCase();
-  $("cmdMsg").textContent = { stop: "Stops new trades AND closes all open bot trades at market.",
-    pause: "Stops new trades. Open trades keep their stop-loss / take-profit.",
-    start: "Clears the kill switch and starts the trader if needed." }[action];
+  $("confirmInput").placeholder = "type " + CMD_WORD(action);
+  $("cmdMsg").textContent = { stop: "BOTH bots: stops new trades AND closes all open bot trades at market.",
+    pause: "BOTH bots: stops new trades. Open trades keep their stop-loss / take-profit.",
+    start: "Clears the kill switch (both bots) and starts the trader if needed.",
+    bot2_stop: "Bot 2 only: no new Bot 2 trades AND closes Bot 2's open trades at market. Bot 1 keeps running.",
+    bot2_pause: "Bot 2 only: no new Bot 2 trades. Its open trades keep their stop-loss / take-profit. Bot 1 keeps running.",
+    bot2_start: "Bot 2 only: clears Bot 2's pause and starts it if needed." }[action];
   $("confirmInput").focus();
 }
 $("btnStart").onclick = () => askConfirm("start");
 $("btnStop").onclick = () => askConfirm("stop");
 $("btnPause").onclick = () => askConfirm("pause");
-const CMD_NAMES = { start: "Start", pause: "Pause", stop: "Emergency stop", switch_account: "Account switch", settings: "Bot settings" };
+$("b2Start").onclick = () => askConfirm("bot2_start");
+$("b2Pause").onclick = () => askConfirm("bot2_pause");
+$("b2Stop").onclick = () => askConfirm("bot2_stop");
+const CMD_NAMES = { start: "Start", pause: "Pause", stop: "Emergency stop", switch_account: "Account switch", settings: "Bot settings",
+  bot2_start: "Bot 2 start", bot2_pause: "Bot 2 pause", bot2_stop: "Bot 2 stop" };
 function showAcct(open) {
   $("acctBox").hidden = !open; $("btnAcct").setAttribute("aria-expanded", String(open));
   if (!open) $("acctForm").reset(); else $("acctLogin").focus();
@@ -1847,7 +1939,7 @@ $("acctForm").onsubmit = async (e) => {
 $("confirmCancel").onclick = () => { $("confirmBox").hidden = true; pendingAction = null; $("cmdMsg").textContent = ""; };
 $("confirmInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("confirmGo").click(); });
 $("confirmGo").onclick = async () => {
-  const v = $("confirmInput").value.trim().toUpperCase(), want = (pendingAction || "").toUpperCase();
+  const v = $("confirmInput").value.trim().toUpperCase(), want = CMD_WORD(pendingAction);
   const force = pendingAction === "start" && v === "FORCE";
   if (v !== want && !force) { $("cmdMsg").textContent = `Type ${want} to confirm`; return; }
   try {
