@@ -4,7 +4,7 @@
                with BOT2_LIVE_TRADING forced false (no order possible); prints what each component would do
   --install    the above, plus .env BOT2_LIVE_TRADING=false and the scheduled task "GoldAI Swing Bot" (at log-on,
                interactive, start_swing_bot.bat), started now -> runs in DRY RUN
-  --update     upload the three files again and restart Bot 2's loop (keeps its .env setting -- dry run stays dry run)
+  --update     upload the files again (+ risk/account_risk.py, shared with Bot 1) and restart Bot 2's loop (keeps its .env setting -- dry run stays dry run)
   --live       .env BOT2_LIVE_TRADING=true and restart Bot 2's loop (real orders from the next signal)    <- owner only
   --dashboard  install dashboard/data.py + dashboard/publisher.py (Bot 1 / Bot 2 labels, P/L by bot, Bot 2 buttons) after
                checking the VPS copies equal commit 79b24f1 (the version they were changed from); restarts ONLY the
@@ -24,7 +24,7 @@ from pathlib import Path
 from winrm.protocol import Protocol
 
 REPO = Path(__file__).resolve().parents[1]
-FILES = ["strategy/swing_book.py", "execution/swing_bot.py", "start_swing_bot.bat"]
+FILES = ["strategy/swing_book.py", "execution/swing_bot.py", "start_swing_bot.bat", "risk/account_risk.py"]
 MODE = next((a for a in sys.argv[1:] if a in ("--dry-pass", "--install", "--update", "--dashboard", "--live", "--status", "--stop")), None)
 if MODE is None:
     sys.exit(__doc__)
@@ -39,7 +39,7 @@ if (($env_ -match '(?m)^PROP_CHALLENGE=fundednext_2step') -and ([double]$st.bala
 
 INSTALL = r"""
 Set-Location C:\gold-ai-trader
-foreach ($f in @('strategy\swing_book.py', 'execution\swing_bot.py', 'start_swing_bot.bat')) {
+foreach ($f in @('strategy\swing_book.py', 'execution\swing_bot.py', 'start_swing_bot.bat', 'risk\account_risk.py')) {
   if (Test-Path "$f.new") {
     if (Test-Path $f) { Copy-Item $f ("$f.bak." + (Get-Date -Format yyyyMMddHHmmss)) }
     Move-Item "$f.new" $f -Force; 'installed ' + $f

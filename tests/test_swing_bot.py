@@ -129,3 +129,16 @@ def test_opposite_position_blocks_and_late_start_skips(isolated, monkeypatch):
     monkeypatch.setattr("mt5.gateway.MT5Gateway", lambda: _FakeGW(_h1("2026-07-01 00:00", 2579)))
     e = bot.run_once(now=datetime(2026, 10, 16, 10, 5, tzinfo=UTC))["entries"]["G_pb"]   # 08:00 bar opened 2 h ago
     assert e["decision"] == "skip" and "window" in e["reason"]
+
+
+def test_account_cap_counts_bot1_and_hand_trades(isolated, monkeypatch):
+    h1 = _h1("2026-07-01 00:00", 2577)
+    monkeypatch.setattr(sb, "last_signal", lambda done, comp: {"bar": done.time.iloc[-1], "dir": 1, "stop": 99.0,
+                                                               "target": 106.0, "atr": 1.0})
+    monkeypatch.setenv("ACCOUNT_RISK_BASE", "15000")
+    monkeypatch.setenv("ACCOUNT_MAX_OPEN_RISK", "0.025")                     # $375
+    bot1_btc = {"ticket": 6, "symbol": "BTCUSD", "type": "BUY", "magic": 26_100_002, "volume": 0.17, "price_open": 100.0,
+                "sl": 80.0, "tp": 160.0, "time": 0, "profit": 0.0}           # $20 x 0.17 x $100 = $340 at risk
+    monkeypatch.setattr("mt5.gateway.MT5Gateway", lambda: _FakeGW(h1, [bot1_btc]))
+    e = bot.run_once(now=datetime(2026, 10, 16, 8, 20, tzinfo=UTC))["entries"]["G_pb"]
+    assert e["decision"] == "blocked" and "account open risk $340" in e["reason"]

@@ -13,7 +13,8 @@ the completed bars.  Per entry, in order (any failure = no order):
   state; the H1 bot's daily halt also stops Bot 2), slot free (NDX + SPX share one), no open position on the symbol in the
   OPPOSITE direction (either bot -- no hedging), fresh tick, spread <= BOT2_MAX_SPREAD_ATR x ATR, the backtest's entry filter
   at the real price, size = BOT2_RISK_PER_TRADE of equity (min lot allowed up to BOT2_MAX_RISK_PER_TRADE), Bot 2 open risk
-  <= BOT2_MAX_TOTAL_OPEN_RISK, broker order_check.
+  <= BOT2_MAX_TOTAL_OPEN_RISK, account open risk of ALL positions (both bots + hand trades) <= ACCOUNT_MAX_OPEN_RISK
+  (risk/account_risk.py), broker order_check.
 Stop / target are the signal bar's price levels (as in the backtest), set on the broker order; time exit after 48 H4 /
 20 D1 bars.  Emergency stop (state/EMERGENCY_FLATTEN, or the H1 bot closing for "emergency" in the last 15 min, or
 state/BOT2_FLATTEN) and a prop-control flatten close Bot 2's positions too.
@@ -38,6 +39,7 @@ from dotenv import load_dotenv
 from common.logging_setup import get_logger
 from execution import safety
 from execution.live_multi import loss_value_per_unit, size_volume
+from risk import account_risk
 from execution.order_validator import build_request
 from risk import prop_controls
 from strategy import swing_book as sb
@@ -486,7 +488,10 @@ def _evaluate(gw, mt5, c, comp, h1, done, forming, now, equity, everyone, mine, 
     if open_risk + risk_usd > MAX_OPEN_RISK * equity:
         return {**out, "decision": "blocked", "reason": f"Bot 2 open risk ${open_risk:.0f} + ${risk_usd:.0f} > "
                                                        f"{MAX_OPEN_RISK:.1%} of equity", "final": True}
-    plan = {"entry": px, "sl": sig["stop"], "tp": sig["target"], "volume": vol, "risk_usd": round(risk_usd, 2),
+    ok, why, retry = account_risk.check_gw(gw, new_risk=risk_usd, symbol=comp.symbol, side=side)
+    if not ok:
+        return {**out, "decision": "retry" if retry else "blocked", "reason": why, **({} if retry else {"final": True})}
+    plan ={"entry": px, "sl": sig["stop"], "tp": sig["target"], "volume": vol, "risk_usd": round(risk_usd, 2),
             "atr": sig["atr"]}
     if not send_ok:
         _event(c, "would_send", {"component": comp.name, "symbol": comp.symbol, "direction": side, **plan})

@@ -30,10 +30,10 @@ if "--base" in sys.argv:
     BASE = sys.argv[sys.argv.index("--base") + 1]
 if "--files" in sys.argv:
     FILES = CHECKED = sys.argv[sys.argv.index("--files") + 1].split(",")
-# --env KEY=VALUE: set one .env line on the VPS (backup .env.bak.<time>; the line is replaced or appended)
+# --env KEY=VALUE (MULTI_* or ACCOUNT_*, e.g. ACCOUNT_RISK_BASE=15000): set one .env line on the VPS (backup .env.bak.<time>; the line is replaced or appended)
 ENV = sys.argv[sys.argv.index("--env") + 1] if "--env" in sys.argv else None
-if ENV and not re.fullmatch(r"MULTI_[A-Z_]+=[A-Za-z0-9_.,=]+", ENV):
-    sys.exit(f"refusing --env {ENV!r}: only MULTI_* settings with plain values")
+if ENV and not re.fullmatch(r"(MULTI|ACCOUNT)_[A-Z_]+=[A-Za-z0-9_.,=]+", ENV):
+    sys.exit(f"refusing --env {ENV!r}: only MULTI_* / ACCOUNT_* settings with plain values")
 
 CHECK = r"""
 Set-Location C:\gold-ai-trader

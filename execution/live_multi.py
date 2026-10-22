@@ -48,7 +48,7 @@ from common.logging_setup import get_logger
 from execution import safety
 from execution.order_validator import build_request
 from news.filter import NewsFilter
-from risk import margin_cap
+from risk import account_risk, margin_cap
 from risk import portfolio_guard as pg
 from risk import prop_controls
 from strategy import bot_settings, btc_h1_signal, calm_filter, regime_filter, reversal_exit, weekend_flat
@@ -696,6 +696,9 @@ def _evaluate_symbol(gw, mt5, c, s, spec, group, due, now, equity, news, gst, se
     ok, why = pg.allow_entry(GUARD, gst, symbol=s, group=group, risk_frac=risk_usd / equity, now=now, equity=equity)
     if not ok:
         return {**out, "decision": "blocked", "reason": f"guard: {why}", "final": True}
+    ok, why, retry = account_risk.check_gw(gw, new_risk=risk_usd, symbol=s, side=sig.decision)   # both bots + hand trades
+    if not ok:
+        return {**out, "decision": "retry" if retry else "blocked", "reason": why, **({} if retry else {"final": True})}
     plan = {"entry": px, "sl": sl, "tp": tp, "volume": vol, "risk_usd": round(risk_usd, 2), "atr": atr}
     if not send_ok:
         _event(c, "would_send", {"symbol": s, "direction": sig.decision, **plan})
