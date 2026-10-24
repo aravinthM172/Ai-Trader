@@ -23,18 +23,27 @@ Heat-map rules (order-book depth)
   plus the plain correlation of imbalance with the next 1 h / 4 h return.
 Pass = first 60 % mean R > 0, last 40 % mean R > 0 with t >= 2, last 40 % > 0 at 2x costs.
 """
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-COST = {"BTCUSDT": 0.00075, "ETHUSDT": 0.00071}
+COST = {"BTCUSDT": 0.00075, "ETHUSDT": 0.00071, "GC": ("pts", 0.145)}     # GC: CME gold, commission + 1 tick
+if "--fn" in sys.argv:                                                     # gold at the FundedNext CFD cost instead
+    COST["GC"] = 0.00018
 HOLD = 48
 
 
 def footprint(sym):
     P = sorted(Path(f"data/footprint/{sym}").glob("????-??.pkl"))
-    return pd.concat([pd.read_pickle(p) for p in P]).sort_index() if P else None
+    if not P:
+        return None
+    B = pd.concat([pd.read_pickle(p) for p in P]).sort_index()
+    num = ["vol", "buy", "trades", "big_buy", "big_sell"]
+    B[num] = B[num].astype(float)                    # Databento sizes are unsigned: delta / net prints must be signed
+    B["delta"] = 2 * B["buy"] - B["vol"]
+    return B
 
 
 def sim(o, i, side, stop, tgt, cost):
@@ -55,7 +64,7 @@ def sim(o, i, side, stop, tgt, cost):
         ex, k = stop, i + 1 + js
     else:
         ex, k = tgt, i + 1 + jt
-    cR = cost * px / risk
+    cR = (cost[1] if isinstance(cost, tuple) else cost * px) / risk
     return (ex - px) * side / risk - cR, cR, k
 
 
@@ -190,7 +199,7 @@ def summary(T):
 if __name__ == "__main__":
     pd.set_option("display.width", 240)
     rows = []
-    for sym in COST:
+    for sym in [a for a in sys.argv[1:] if not a.startswith("--")] or COST:
         B = footprint(sym)
         if B is None:
             continue
