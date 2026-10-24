@@ -88,6 +88,14 @@ class _FakeGW:
     def order_send(self, req): self.sent.append(req); raise AssertionError("dry run must not send")
 
 
+class _News:
+    def __init__(self, blocked=()):
+        self.blocked = set(blocked)
+
+    def is_blocked(self, symbol, now): return symbol in self.blocked
+    def blocking_event(self, symbol, now): return {"event": "Non-Farm Employment Change"} if symbol in self.blocked else None
+
+
 @pytest.fixture
 def isolated(tmp_path, monkeypatch):
     for name in ("DB", "LS", "BOT1_LS", "BOT1_DB", "FLATTEN", "OWN_FLATTEN", "OWN_KILL"):
@@ -97,6 +105,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("BOT2_LIVE_TRADING", "false")
     monkeypatch.setenv("BOT2_COMPONENTS", "G_pb")
     monkeypatch.setattr(bot, "_prop", lambda *a, **k: None)
+    monkeypatch.setattr(bot, "NewsFilter", lambda **k: _News())
     return tmp_path
 
 
@@ -129,6 +138,19 @@ def test_opposite_position_blocks_and_late_start_skips(isolated, monkeypatch):
     monkeypatch.setattr("mt5.gateway.MT5Gateway", lambda: _FakeGW(_h1("2026-07-01 00:00", 2579)))
     e = bot.run_once(now=datetime(2026, 10, 16, 10, 5, tzinfo=UTC))["entries"]["G_pb"]   # 08:00 bar opened 2 h ago
     assert e["decision"] == "skip" and "window" in e["reason"]
+
+
+def test_news_window_retries_inside_the_entry_window(isolated, monkeypatch):
+    h1 = _h1("2026-07-01 00:00", 2577)
+    monkeypatch.setattr(sb, "last_signal", lambda done, comp: {"bar": done.time.iloc[-1], "dir": 1, "stop": 99.0,
+                                                               "target": 106.0, "atr": 1.0})
+    monkeypatch.setattr("mt5.gateway.MT5Gateway", lambda: _FakeGW(h1))
+    monkeypatch.setattr(bot, "NewsFilter", lambda **k: _News({"XAUUSD"}))
+    now = datetime(2026, 10, 16, 8, 20, tzinfo=UTC)
+    e = bot.run_once(now=now)["entries"]["G_pb"]
+    assert e["decision"] == "retry" and "Non-Farm" in e["reason"]                  # not final: tried again next pass
+    monkeypatch.setattr(bot, "NewsFilter", lambda **k: _News())
+    assert bot.run_once(now=now)["entries"]["G_pb"]["decision"] == "dry_run"       # news over -> the trade goes
 
 
 def test_account_cap_counts_bot1_and_hand_trades(isolated, monkeypatch):

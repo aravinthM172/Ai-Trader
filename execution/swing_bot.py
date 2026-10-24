@@ -11,7 +11,8 @@ after the first H1 bar of the new bar -- so a Friday signal waits for the Sunday
 the completed bars.  Per entry, in order (any failure = no order):
   kill switch (state/KILL_SWITCH, shared) / BOT2_KILL_SWITCH, prop controls (risk/prop_controls on the shared challenge
   state; the H1 bot's daily halt also stops Bot 2), slot free (NDX + SPX share one), no open position on the symbol in the
-  OPPOSITE direction (either bot -- no hedging), fresh tick, spread <= BOT2_MAX_SPREAD_ATR x ATR, the backtest's entry filter
+  OPPOSITE direction (either bot -- no hedging), news filter (news/filter.py, same as the H1 bot: no entry from 15 min
+  before to 30 min after a high-impact event in the symbol's currencies; retried inside the entry window), fresh tick, spread <= BOT2_MAX_SPREAD_ATR x ATR, the backtest's entry filter
   at the real price, size = BOT2_RISK_PER_TRADE of equity (min lot allowed up to BOT2_MAX_RISK_PER_TRADE), Bot 2 open risk
   <= BOT2_MAX_TOTAL_OPEN_RISK, account open risk of ALL positions (both bots + hand trades) <= ACCOUNT_MAX_OPEN_RISK
   (risk/account_risk.py), broker order_check.
@@ -41,6 +42,7 @@ from execution import safety
 from execution.live_multi import loss_value_per_unit, size_volume
 from risk import account_risk
 from execution.order_validator import build_request
+from news.filter import NewsFilter
 from risk import prop_controls
 from strategy import swing_book as sb
 
@@ -381,6 +383,7 @@ def run_once(*, now: datetime | None = None) -> dict:
         status["open_positions"] = mine
 
         # 4 entries
+        news = NewsFilter(enabled=_env_b("BOT2_NEWS_FILTER", "true"), fail_closed=_env_b("BOT2_NEWS_FAIL_CLOSED"))
         evaluated = ls.setdefault("evaluated", {})
         everyone = gw.positions()
         open_risk = sum(r[0] or 0.0 for r in c.execute("SELECT risk_usd FROM trades WHERE status='OPEN'").fetchall())
@@ -399,7 +402,7 @@ def run_once(*, now: datetime | None = None) -> dict:
                 status["entries"][comp.name] = f"done: {evaluated[key]}"
                 continue
             res = _evaluate(gw, mt5, c, comp, d, done, forming, now, equity, everyone, mine, specs.get(comp.symbol),
-                            send_ok, prop, open_risk)
+                            send_ok, prop, open_risk, news)
             status["entries"][comp.name] = res
             if res.get("final"):
                 evaluated[key] = (res.get("decision", "done") + (f": {res['reason']}" if res.get("reason") else ""))[:160]
@@ -444,7 +447,8 @@ def _prop(c, ls, mine, equity, balance, now):
     return d
 
 
-def _evaluate(gw, mt5, c, comp, h1, done, forming, now, equity, everyone, mine, spec, send_ok, prop, open_risk) -> dict:
+def _evaluate(gw, mt5, c, comp, h1, done, forming, now, equity, everyone, mine, spec, send_ok, prop, open_risk,
+              news: NewsFilter | None = None) -> dict:
     if spec is None:
         return {"decision": "skip", "reason": "no symbol spec", "final": True}
     in_win, wtxt = entry_window_open(h1, forming.time, now, comp.tf)
@@ -464,6 +468,9 @@ def _evaluate(gw, mt5, c, comp, h1, done, forming, now, equity, everyone, mine, 
         return {**out, "decision": "blocked", "reason": f"slot {comp.slot} already has a trade", "final": True}
     if opposite_open(comp.symbol, sig["dir"], everyone):
         return {**out, "decision": "blocked", "reason": "opposite position open on this symbol (no hedging)", "final": True}
+    if news is not None and news.is_blocked(comp.symbol, now):
+        ev = news.blocking_event(comp.symbol, now)
+        return {**out, "decision": "retry", "reason": f"news: {ev['event'] if ev else 'calendar unavailable'}"}
     tick = gw.get_tick(comp.symbol)
     if not tick or (tick.get("age_seconds") or 1e9) > MAX_TICK_AGE_S:
         return {**out, "decision": "retry", "reason": "stale tick"}
