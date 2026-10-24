@@ -45,8 +45,28 @@ import pandas as pd
 Z = Path("data/zips")
 OUT = Path("reports/orderflow_amt_study.csv")
 COST = {"BTCUSD": 0.00075, "ETHUSD": 0.00071, "XAUUSD": 0.00018, "NDX100": 0.00008, "SPX500": 0.00008}
-SESSION = {"XAUUSD": (500, 810)}                  # ET minute of day [start, end); others 09:30-16:00
+# --futures: round trip in price points = commission ~$4.5 (EUR/GBP 4, HK$30) / point value + 1 tick slippage
+# (NQ ES GC SI CL 6E 6B FDAX Z CAC FESX NKD HSI SPI); USDJPY (6J) as a fraction of price
+FUT = {"NDX100": 0.475, "SPX500": 0.34, "XAUUSD": 0.145, "XAGUSD": 0.0059, "USOUSD": 0.0145, "UKOUSD": 0.0145,
+       "EURUSD": 0.000086, "GBPUSD": 0.000172, "USDJPY": ("frac", 0.00013), "GER30": 0.66, "UK100": 0.95,
+       "FRA40": 0.95, "EUSTX50": 1.45, "JP225": 5.9, "HK50": 1.6, "AUS200": 1.2}
+FUTURES = "--futures" in sys.argv
+# exchange regular session: (time zone, start, end) in local minutes of day; default New York 09:30-16:00
+SESSION = {"XAUUSD": ("America/New_York", 500, 810), "XAGUSD": ("America/New_York", 505, 805),
+           "USOUSD": ("America/New_York", 540, 870), "UKOUSD": ("Europe/London", 480, 1170),
+           "EURUSD": ("America/New_York", 500, 900), "GBPUSD": ("America/New_York", 500, 900),
+           "USDJPY": ("America/New_York", 500, 900), "GER30": ("Europe/Berlin", 540, 1050),
+           "FRA40": ("Europe/Paris", 540, 1050), "EUSTX50": ("Europe/Berlin", 540, 1050),
+           "UK100": ("Europe/London", 480, 990), "JP225": ("Asia/Tokyo", 540, 900),
+           "HK50": ("Asia/Hong_Kong", 570, 960), "AUS200": ("Australia/Sydney", 600, 960)}
 CRYPTO = {"BTCUSD": "BTCUSDT", "ETHUSD": "ETHUSDT"}
+
+
+def cost_pts(sym, px):
+    if not FUTURES:
+        return COST[sym] * px
+    f = FUT[sym]
+    return f[1] * px if isinstance(f, tuple) else f
 
 
 def load(sym):
@@ -74,8 +94,8 @@ def load(sym):
 
 
 def sessions(sym, d):
-    s0, s1 = SESSION.get(sym, (570, 960))
-    et = d["time"].dt.tz_convert("America/New_York")
+    tz, s0, s1 = SESSION.get(sym, ("America/New_York", 570, 960))
+    et = d["time"].dt.tz_convert(tz)
     m = (et.dt.hour * 60 + et.dt.minute).to_numpy()
     keep = (m >= s0) & (m < s1 - 5)
     if sym in CRYPTO:
@@ -137,7 +157,6 @@ def sim(g, i, side, stop, tgt):
 def run(sym):
     d = load(sym)
     ses, s0 = sessions(sym, d)
-    cf = COST[sym]
     has_flow = sym in CRYPTO
     rows = []
     rng = []
@@ -164,7 +183,7 @@ def run(sym):
             r = sim(g, i, side, stop, tgt)
             if r:
                 R, risk, px = r
-                trades.append((rule, side, R, cf * px / risk))
+                trades.append((rule, side, R, cost_pts(sym, px) / risk))
 
         five = np.where(t % 5 == 4)[0]
         thirty = np.where(t % 30 == 29)[0]
@@ -334,11 +353,21 @@ def summary(T):
 
 
 if __name__ == "__main__":
-    syms = sys.argv[1:] or list(COST)
+    syms = [a for a in sys.argv[1:] if not a.startswith("--")] or list(FUT if FUTURES else COST)
+    tag = "_fut" if FUTURES else ""
+    if "--report" in sys.argv:
+        parts = [pd.read_csv(f, parse_dates=["date"]) for f in sorted(Path("reports").glob(f"orderflow_amt_trades{tag}_*.csv"))]
+        S = summary(pd.concat(parts, ignore_index=True))
+        S.to_csv(f"reports/orderflow_amt_study{tag}.csv", index=False)
+        pd.set_option("display.width", 220)
+        print(S[S["unseen R"] > 0].sort_values("unseen t", ascending=False).head(30).to_string(index=False))
+        print("\nROBUST:", int(S.ROBUST.sum()), "of", len(S))
+        print(S[S.ROBUST].to_string(index=False))
+        sys.exit()
     parts = []
     for s in syms:
         T = run(s)
-        T.to_csv(f"reports/orderflow_amt_trades_{s}.csv", index=False)
+        T.to_csv(f"reports/orderflow_amt_trades{tag}_{s}.csv", index=False)
         print(s, len(T), "trades", flush=True)
         parts.append(T)
     S = summary(pd.concat(parts, ignore_index=True))
