@@ -16,8 +16,8 @@ the completed bars.  Per entry, in order (any failure = no order):
   at the real price, size = BOT2_RISK_PER_TRADE of equity (min lot allowed up to BOT2_MAX_RISK_PER_TRADE), Bot 2 open risk
   <= BOT2_MAX_TOTAL_OPEN_RISK, account open risk of ALL positions (both bots + hand trades) <= ACCOUNT_MAX_OPEN_RISK
   (risk/account_risk.py), broker order_check.
-Stop / target are the signal bar's price levels (as in the backtest), set on the broker order; time exit after 48 H4 /
-20 D1 bars.  Emergency stop (state/EMERGENCY_FLATTEN, or the H1 bot closing for "emergency" in the last 15 min, or
+Stop / target are the signal bar's price levels (as in the backtest), set on the broker order; time exit after 96 H1 /
+48 H4 / 20 D1 bars (Wyckoff: 90 weekday D1 bars).  Emergency stop (state/EMERGENCY_FLATTEN, or the H1 bot closing for "emergency" in the last 15 min, or
 state/BOT2_FLATTEN) and a prop-control flatten close Bot 2's positions too.
 Sends ONLY if BOT2_LIVE_TRADING=true AND LIVE_TRADING=true AND the account type matches LIVE_ACCOUNT_MODE; otherwise dry run
 (logged as WOULD SEND).
@@ -83,7 +83,9 @@ MAX_OPEN_RISK = _env_f("BOT2_MAX_TOTAL_OPEN_RISK", 0.015)
 MAX_SPREAD_ATR = _env_f("BOT2_MAX_SPREAD_ATR", 0.25)
 MAX_TICK_AGE_S = _env_f("BOT2_MAX_TICK_AGE_S", 120)
 H1_BARS = int(_env_f("BOT2_H1_BARS", 20000))
-WINDOW_MIN = {"H4": _env_f("BOT2_ENTRY_WINDOW_H4_MIN", 60), "D1": _env_f("BOT2_ENTRY_WINDOW_D1_MIN", 120)}
+WINDOW_MIN = {"H1": _env_f("BOT2_ENTRY_WINDOW_H1_MIN", 20), "H4": _env_f("BOT2_ENTRY_WINDOW_H4_MIN", 60),
+              "D1": _env_f("BOT2_ENTRY_WINDOW_D1_MIN", 120)}
+KEY_BARS = 1200                         # H1 bars fetched every pass to see whether a new bar closed (the full history only then)
 EMERGENCY_LOOKBACK = timedelta(minutes=15)
 
 
@@ -369,11 +371,12 @@ def run_once(*, now: datetime | None = None) -> dict:
                 if not (row and row[0] and _ensure_sl(gw, spec, p, row[0], row[1], c)) and close_ok:
                     _close(gw, spec, p, "no_sl", c)
                 continue
-            d = h1(p["symbol"], 1500)
+            held_h = (now - gw.to_utc(p["time"])).total_seconds() / 3600
+            d = h1(p["symbol"], max(1500, int(held_h) + 72))
             if d is None or d.empty:
                 continue
-            n = sb.bars_since(sb.build_bars(d, comp.tf), gw.to_utc(p["time"]), comp.tf)
-            if n >= sb.HOLD[comp.tf]:
+            n = sb.bars_since(sb.bars_for(d, comp), gw.to_utc(p["time"]), comp.tf)
+            if n >= sb.hold_of(comp):
                 status["exits"].append({"ticket": p["ticket"], "component": comp.name, "reason": "time", "bars": n})
                 if close_ok:
                     _close(gw, spec, p, "time", c)
@@ -388,18 +391,22 @@ def run_once(*, now: datetime | None = None) -> dict:
         everyone = gw.positions()
         open_risk = sum(r[0] or 0.0 for r in c.execute("SELECT risk_usd FROM trades WHERE status='OPEN'").fetchall())
         for comp in comps:
-            d = h1(comp.symbol, H1_BARS)
+            d = h1(comp.symbol, KEY_BARS)                 # recent bars: has a new bar closed since the last decision?
             if d is None or d.empty:
                 status["entries"][comp.name] = "no H1 data"
                 continue
-            bars = sb.build_bars(d, comp.tf)
-            done, forming = sb.split_forming(bars, pd.Timestamp(now), comp.tf)
+            done, forming = sb.split_forming(sb.bars_for(d, comp), pd.Timestamp(now), comp.tf)
             if forming is None or done.empty:
                 status["entries"][comp.name] = "market closed (no new bar yet)"
                 continue
             key = f"{comp.name}|{done.time.iloc[-1].isoformat()}"
             if key in evaluated:
                 status["entries"][comp.name] = f"done: {evaluated[key]}"
+                continue
+            d = h1(comp.symbol, H1_BARS)                  # full history for the indicators
+            done, forming = sb.split_forming(sb.bars_for(d, comp), pd.Timestamp(now), comp.tf)
+            if forming is None or done.empty or f"{comp.name}|{done.time.iloc[-1].isoformat()}" != key:
+                status["entries"][comp.name] = "bars changed between fetches -- next pass"
                 continue
             res = _evaluate(gw, mt5, c, comp, d, done, forming, now, equity, everyone, mine, specs.get(comp.symbol),
                             send_ok, prop, open_risk, news)
@@ -477,7 +484,7 @@ def _evaluate(gw, mt5, c, comp, h1, done, forming, now, equity, everyone, mine, 
     if tick["spread"] > MAX_SPREAD_ATR * sig["atr"]:
         return {**out, "decision": "retry", "reason": f"spread {tick['spread']:.5g} > {MAX_SPREAD_ATR} x ATR {sig['atr']:.5g}"}
     px = tick["ask"] if side == "BUY" else tick["bid"]
-    ok, why = sb.entry_ok(sig["dir"], px, sig["stop"], sig["target"], sig["atr"])
+    ok, why = sb.entry_ok(sig["dir"], px, sig["stop"], sig["target"], sig["atr"], plain=comp.plain)
     if not ok:
         return {**out, "decision": "skip", "reason": why, "final": True}
     sl_d, tp_d = abs(px - sig["stop"]), abs(sig["target"] - px)

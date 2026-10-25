@@ -21,8 +21,18 @@ def _bars(sym, tf):
     return (gc.data(sym, tf) if sym in ("SPX500", "ETHUSD") else ap.data(sym, tf)).reset_index(drop=True)
 
 
+def _wy_bars(sym):
+    """The Wyckoff backtest's own D1 bars (weekdays, UTC days) as a time column frame."""
+    from backtest import wyckoff_all as wy
+    return wy.bars(sym, "D1").rename_axis("time").reset_index()
+
+
+CLASSIC = [c for c in sb.COMPONENTS if c.rule != "wyckoff_test"]
+WYCKOFF = [c for c in sb.COMPONENTS if c.rule == "wyckoff_test"]
+
+
 @pytest.mark.skipif(not HAVE_DATA, reason="verified zip data not present")
-@pytest.mark.parametrize("comp", sb.COMPONENTS, ids=lambda c: c.name)
+@pytest.mark.parametrize("comp", CLASSIC, ids=lambda c: c.name)
 def test_rules_match_backtest(comp):
     from backtest import bot2_validation as b2
     from backtest import full_reassessment as fr
@@ -39,10 +49,11 @@ def test_rules_match_backtest(comp):
 
 
 @pytest.mark.skipif(not HAVE_DATA, reason="verified zip data not present")
-@pytest.mark.parametrize("comp", sb.COMPONENTS, ids=lambda c: c.name)
+@pytest.mark.parametrize("comp", CLASSIC + [c for c in WYCKOFF if c.symbol in ("NDX100", "XAUUSD", "ETHUSD")],
+                         ids=lambda c: c.name)
 def test_three_years_of_history_is_enough(comp):
     """The bot loads ~20,000 H1 bars (~3 years): its signals over the last year equal the full-history ones."""
-    df = _bars(comp.symbol, comp.tf)
+    df = _wy_bars(comp.symbol) if comp.rule == "wyckoff_test" else _bars(comp.symbol, comp.tf)
     df = df[df.time < pd.Timestamp("2026-09-01", tz="UTC")].reset_index(drop=True)
     span = pd.Timedelta(days=3 * 365)
     tail = df[df.time >= df.time.iloc[-1] - span].reset_index(drop=True)
@@ -52,6 +63,60 @@ def test_three_years_of_history_is_enough(comp):
     assert len(full) > 0
     assert (full.time.to_numpy() == short.time.to_numpy()).all() and (full.dir.to_numpy() == short.dir.to_numpy()).all()
     np.testing.assert_allclose(short.stop, full.stop, rtol=2e-3)
+
+
+@pytest.mark.skipif(not HAVE_DATA, reason="verified zip data not present")
+@pytest.mark.parametrize("comp", WYCKOFF, ids=lambda c: c.name)
+def test_wyckoff_matches_backtest(comp):
+    """Every Wyckoff backtest entry (backtest/wyckoff_all.run, long, test entry, range-high target) is a live signal on the
+    same bar with the same stop / target.  The live rule may show extra setups only while the backtest was already in a
+    trade (it skips new setups then; live, the component's slot does)."""
+    from backtest import wyckoff_all as wy
+    d = wy.bars(comp.symbol, "D1")
+    ref = wy.run(d, comp.symbol, sb.WY_N, sb.WY_H, "none", "test", "opp")
+    ref = ref[ref.side > 0]
+    got = sb.plans(d.rename_axis("time").reset_index(), comp).set_index("time")
+    assert len(ref) >= 5
+    assert set(pd.to_datetime(ref.date)) <= set(got.index)
+    for r in ref.itertuples():
+        g = got.loc[r.date]
+        ent = d.close.loc[r.date]
+        risk = (ent - g.stop)
+        assert risk > 0 and g.target > ent
+        assert abs(r.cost_R - wy.COST[comp.symbol] * ent / risk) < 1e-9          # same stop (cost_R = cost / risk)
+    extra = got.index.difference(pd.to_datetime(ref.date))
+    pos = {t: i for i, t in enumerate(d.index)}
+    busy = [(pos[pd.Timestamp(a_)], pos[pd.Timestamp(b_)] + 11) for a_, b_ in zip(ref.date, ref.exit)]   # spring in a trade,
+    assert all(any(s <= pos[t] <= e for s, e in busy) for t in extra)                                     # test up to 10 later
+
+
+def test_wyckoff_toy_setup():
+    """A hand-made range: down-move, 30-day range, spring under the low that closes back in, then a test bar."""
+    n = 80
+    t = pd.date_range("2025-01-06", periods=n, freq="B", tz="UTC")
+    c = np.r_[np.linspace(130, 101, 30), np.full(50, 100.0)]
+    o, h, l = c.copy(), c + 2, c - 2
+    j = 70                                                     # spring: low under the range low (98), close back in
+    l[j], c[j], o[j] = 96.5, 99.5, 99.0
+    o[j + 1], c[j + 1], l[j + 1], h[j + 1] = 98.6, 99.8, 98.2, 100.5   # test: dips near the low, holds the spring, up close
+    p = pd.DataFrame({"time": t, "open": o, "high": h, "low": l, "close": c})
+    comp = next(x for x in sb.COMPONENTS if x.name == "W_XAUUSD")
+    pl = sb.plans(p, comp)
+    assert list(pl.time) == [t[j + 1]] and pl.dir.iloc[0] == 1
+    assert pl.target.iloc[0] == pytest.approx(102.0) and pl.stop.iloc[0] < 96.5
+
+
+def test_component_settings():
+    names = [c.name for c in sb.COMPONENTS]
+    assert len(set(names)) == len(names) and len({c.magic for c in sb.COMPONENTS}) == len(names)
+    assert all(27_100_000 < c.magic < 27_100_100 for c in sb.COMPONENTS)          # dashboard / publisher range
+    nm = next(c for c in sb.COMPONENTS if c.name == "N_macd")
+    assert (nm.tf, nm.sl_atr, nm.tp, sb.hold_of(nm)) == ("H1", 1.0, 6.0, 96)
+    w = next(c for c in sb.COMPONENTS if c.name == "W_NDX100")
+    assert sb.hold_of(w) == 90 and w.weekdays and w.plain
+    assert sb.entry_ok(1, 100.0, 99.9, 100.2, 5.0, plain=True)[0]               # Wyckoff: tiny stop is allowed
+    assert not sb.entry_ok(1, 100.0, 99.9, 100.2, 5.0)[0]                        # the other rules: 0.5 ATR minimum
+    assert not sb.entry_ok(1, 100.0, 100.5, 102.0, 1.0, plain=True)[0]           # gapped below the stop
 
 
 def test_build_bars_and_forming_split():
