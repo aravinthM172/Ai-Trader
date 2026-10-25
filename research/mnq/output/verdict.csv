@@ -1,0 +1,6 @@
+strategy,name,frozen spec,test expectancy > 0,test p < 0.01 (Bonferroni),test PF >= 1.20,test > 0 at 1.5x costs,test > 0 at 2x costs,test > 0 without top 5 % trades,development > 0,validation > 0,"bootstrap p95 DD @$200 < $1,000",PASS,test R,test PF,test p,bootstrap p95 DD @$200 (test),prop pass % @$200 (test bootstrap),EV per purchase @$200 $
+A,15-min ORB,"{""swing"": 3, ""rmult"": 2.0}",True,False,False,False,False,False,False,True,False,False,0.0221,0.995,0.3433,5752.0,31.8,309.0
+B,VWAP trend pullback,"{""L"": 5, ""rmult"": 1.5}",False,False,False,True,True,False,False,False,False,False,-0.0044,1.054,0.5397,10543.0,5.8,-114.0
+C,PDH/PDL breakout-retest,"{""tol_ticks"": 2, ""rmult"": 1.5}",False,False,False,False,False,False,False,False,False,False,-0.0147,0.995,0.5751,6652.0,9.8,-62.0
+D,Opening gap continuation,"{""gap"": 0.75, ""max_atr"": 0.75, ""rmult"": 1.5}",False,False,False,False,False,False,True,True,False,False,-0.0057,1.001,0.5181,1242.0,0.0,-150.0
+E,VWAP mean reversion,"{""adx"": 20.0, ""k"": 2.0}",False,False,False,False,False,False,False,False,False,False,-0.1061,0.861,0.9062,17777.0,10.8,-136.0

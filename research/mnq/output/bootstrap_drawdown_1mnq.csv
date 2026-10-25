@@ -1,0 +1,16 @@
+strategy,period,bootstrap max DD $ median,bootstrap max DD $ p95,bootstrap losing-day streak p95
+A,development,5029.0,9840.0,19
+A,validation,2651.0,4918.0,13
+A,test,6605.0,13057.0,16
+B,development,4604.0,8905.0,15
+B,validation,5029.0,9754.0,12
+B,test,6100.0,11763.0,11
+C,development,3159.0,4480.0,20
+C,validation,1696.0,2994.0,17
+C,test,1565.0,3112.0,13
+D,development,831.0,1632.0,8
+D,validation,625.0,1323.0,6
+D,test,1757.0,3540.0,8
+E,development,3403.0,5036.0,16
+E,validation,2157.0,3820.0,15
+E,test,2936.0,5416.0,13

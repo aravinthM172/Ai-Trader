@@ -1,0 +1,41 @@
+{
+  "configurations_tried": {
+    "A": 3,
+    "B": 2,
+    "C": 2,
+    "D": 3,
+    "E": 3
+  },
+  "frozen": {
+    "A": {
+      "swing": 3,
+      "rmult": 2.0
+    },
+    "B": {
+      "L": 5,
+      "rmult": 1.5
+    },
+    "C": {
+      "tol_ticks": 2,
+      "rmult": 1.5
+    },
+    "D": {
+      "gap": 0.75,
+      "max_atr": 0.75,
+      "rmult": 1.5
+    },
+    "E": {
+      "adx": 20.0,
+      "k": 2.0
+    }
+  },
+  "selection_notes": {
+    "A": "adopted A_rmult2_swing3: best development R and beats the baseline on validation",
+    "B": "adopted B_L5_rmult1.5: best development R and beats the baseline on validation",
+    "C": "adopted C_rmult1.5_tol_ticks2: best development R and beats the baseline on validation",
+    "D": "adopted D_gap0.75_max_atr0.75_rmult1.5: best development R and beats the baseline on validation",
+    "E": "kept baseline (best on development)"
+  },
+  "runtime_s": 587,
+  "total_configurations": 13
+}

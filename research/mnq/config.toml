@@ -1,0 +1,66 @@
+# MNQ research configuration.  Every value here is read by research/mnq; nothing is hard-coded elsewhere.
+# Sources are noted next to each verified value; anything marked ASSUMPTION is a configurable estimate.
+
+[data]
+price_source = "HistData NSXUSD 1-min (Nasdaq-100 CFD / cash-index proxy), tools/zip_history.load_m1('NDX100'), UTC"
+volume_source = "Alpaca QQQ 1-min bars (data/alpaca/QQQ_m1.pkl), real share volume, used ONLY as VWAP weights"
+start = "2016-01-04"            # first full trading day with QQQ minute volume
+end = "2026-10-16"              # last NDX minute in the verified zip history
+timezone = "America/New_York"
+
+[session]
+rth_open = "09:30"
+rth_close = "16:00"
+opening_range_end = "09:45"     # OR = 09:30:00-09:44:59
+last_entry = "15:00"            # no new entries after the 15:00 bar has closed (pre-registered)
+flatten = "15:55"               # forced exit at the open of the 15:55 minute (before the 16:00 close and FN's 16:10 ET cut)
+min_rth_minutes = 300           # sessions with fewer RTH price minutes are skipped (data gaps / holidays)
+
+[contract]                      # FundedNext MCP get_futures_instrument_data, 2026-10-25
+symbol = "MNQ"
+tick_size = 0.25
+tick_value = 0.50
+point_value = 2.0
+
+[costs]
+commission_per_side = 0.95      # FundedNext all-in rate per contract per side (commission + exchange fees), MCP 2026-10-25
+entry_slippage_ticks = 1        # ASSUMPTION: market entry 1 tick worse than the minute open
+stop_slippage_ticks = 1         # ASSUMPTION: stop / forced exits 1 tick worse
+target_slippage_ticks = 0       # limit order at the target price (filled AT the target, never better)
+stress_multipliers = [1.0, 1.5, 2.0]
+
+[risk]
+base_risk_usd = 200.0           # risk per trade for the strategy reports ($ at the stop incl. costs)
+risk_grid_usd = [100.0, 150.0, 200.0, 250.0, 300.0]
+max_contracts = 40              # FundedNext Rapid Pro 50K: 4 e-mini / 40 micro
+internal_daily_stop_usd = 0.0   # 0 = off (FN Rapid Pro has no default daily loss limit)
+
+[split]                         # chronological, by trading day
+development = 0.60
+validation = 0.20               # the last 20 % is the locked final test
+
+[prop]                          # FundedNext Futures Rapid Pro 50K -- help-center articles 17229677 (challenge) and
+                                # 17229713 (funded account), both updated 2026-09-30, checked 2026-10-25
+name = "FundedNext Futures Rapid Pro 50K"
+start_balance = 50000.0
+profit_target = 3000.0
+max_loss = 2000.0               # trailing end-of-day on the highest EOD balance
+mll_lock_floor = 50100.0        # the floor stops trailing once it reaches $50,100 (interpretation of "locks at $50,100")
+intraday_breach = true          # a floating loss that touches the floor breaches immediately
+daily_loss_limit = 0.0          # none by default ($1,000 only with the add-on)
+challenge_consistency = 0.0     # none in the challenge
+challenge_fee = 149.99
+reset_fee = 174.99
+funded_consistency = 0.40       # highest day <= 40 % of cycle profit
+payout_min_cycle_profit = 500.0
+payout_min_days = 3             # requests every 3 days; the consistency rule needs >= 3 days
+payout_min_request = 250.0
+payout_max_request = 1200.0
+payout_split = 0.90
+max_payouts = 5                 # the account concludes after the 5th reward
+horizon_days = 252              # simulation horizon per stage (trading days)
+
+[montecarlo]
+seed = 20261025
+paths = 10000
+block_days = 10                 # block bootstrap of whole trading days

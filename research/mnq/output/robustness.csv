@@ -1,0 +1,78 @@
+strategy,variation,period,trades,expectancy R,net profit $,profit factor
+A,costs x1.5,development,1544,-0.0549,-2879.0,0.955
+A,costs x1.5,validation,516,0.0871,7037.0,1.181
+A,costs x1.5,test,519,0.0123,-995.0,0.982
+A,costs x2.0,development,1544,-0.0791,-4812.0,0.926
+A,costs x2.0,validation,516,0.0745,6300.0,1.161
+A,costs x2.0,test,519,0.0042,-1630.0,0.971
+A,target 1.0 R,development,1544,-0.086,-7843.0,0.854
+A,target 1.0 R,validation,516,0.0772,6633.0,1.219
+A,target 1.0 R,test,519,0.028,448.0,1.01
+A,target 2.0 R,development,1544,-0.0252,-803.0,0.987
+A,target 2.0 R,validation,516,0.0977,7643.0,1.199
+A,target 2.0 R,test,519,0.0221,-266.0,0.995
+A,stop +1 tick wider,development,1544,-0.0187,-142.0,0.998
+A,stop +1 tick wider,validation,516,0.098,7782.0,1.203
+A,stop +1 tick wider,test,519,0.0204,-381.0,0.993
+A,neighbour A_rmult1.5_swing3,test (report only),519,0.0583,3256.0,1.062
+A,neighbour A_rmult1.5_swing1,test (report only),519,-0.0541,-3264.0,0.905
+B,costs x1.5,development,1815,-0.0728,-2331.0,0.967
+B,costs x1.5,validation,616,-0.0534,-2569.0,0.946
+B,costs x1.5,test,611,-0.0122,2492.0,1.041
+B,costs x2.0,development,1812,-0.0981,-4583.0,0.936
+B,costs x2.0,validation,616,-0.0627,-3359.0,0.93
+B,costs x2.0,test,611,-0.0197,1759.0,1.029
+B,target 1.0 R,development,1901,-0.0719,-1135.0,0.982
+B,target 1.0 R,validation,649,-0.045,-1865.0,0.957
+B,target 1.0 R,test,649,-0.0092,3357.0,1.06
+B,target 2.0 R,development,1778,-0.0272,2938.0,1.041
+B,target 2.0 R,validation,602,-0.0145,911.0,1.019
+B,target 2.0 R,test,594,-0.044,-616.0,0.99
+B,stop +1 tick wider,development,1811,-0.0441,-20.0,1.0
+B,stop +1 tick wider,validation,616,-0.0405,-1611.0,0.966
+B,stop +1 tick wider,test,611,-0.0044,3209.0,1.053
+B,neighbour B_L3_rmult1.5,test (report only),650,0.024,1764.0,1.033
+C,costs x1.5,development,664,-0.3554,-3876.0,0.619
+C,costs x1.5,validation,224,-0.2123,-1440.0,0.76
+C,costs x1.5,test,223,-0.0406,-283.0,0.965
+C,costs x2.0,development,664,-0.4077,-4809.0,0.56
+C,costs x2.0,validation,224,-0.2451,-1734.0,0.721
+C,costs x2.0,test,223,-0.094,-815.0,0.904
+C,target 1.0 R,development,664,-0.2685,-2882.0,0.647
+C,target 1.0 R,validation,224,-0.2045,-1543.0,0.699
+C,target 1.0 R,test,223,-0.0216,152.0,1.023
+C,target 2.0 R,development,664,-0.3228,-3412.0,0.674
+C,target 2.0 R,validation,224,-0.2119,-1135.0,0.817
+C,target 2.0 R,test,223,0.0046,-81.0,0.991
+C,stop +1 tick wider,development,664,-0.2921,-3040.0,0.686
+C,stop +1 tick wider,validation,224,-0.1544,-1079.0,0.814
+C,stop +1 tick wider,test,223,-0.0133,-35.0,0.996
+C,neighbour C_rmult1.5_tol_ticks0,test (report only),218,-0.0024,165.0,1.021
+D,costs x1.5,development,87,0.1579,2792.0,1.647
+D,costs x1.5,validation,27,0.1002,978.0,1.511
+D,costs x1.5,test,58,-0.0113,-73.0,0.989
+D,costs x2.0,development,87,0.1423,2691.0,1.614
+D,costs x2.0,validation,27,0.0933,944.0,1.488
+D,costs x2.0,test,58,-0.0169,-151.0,0.977
+D,target 1.0 R,development,87,0.0961,2222.0,1.588
+D,target 1.0 R,validation,27,0.192,1246.0,1.77
+D,target 1.0 R,test,58,-0.0388,-661.0,0.896
+D,target 2.0 R,development,87,0.2369,3384.0,1.775
+D,target 2.0 R,validation,27,0.1908,1467.0,1.774
+D,target 2.0 R,test,58,0.0146,406.0,1.062
+D,stop +1 tick wider,development,87,0.174,2898.0,1.677
+D,stop +1 tick wider,validation,27,0.107,1011.0,1.532
+D,stop +1 tick wider,test,58,-0.006,-1.0,1.0
+D,neighbour D_gap0.25_max_atr0.75_rmult1.5,test (report only),195,-0.0273,-1075.0,0.953
+D,neighbour D_gap0.5_max_atr0.75_rmult1.5,test (report only),92,-0.0111,256.0,1.023
+E,costs x1.5,development,1397,-0.2803,-5108.0,0.718
+E,costs x1.5,validation,469,-0.2315,-2216.0,0.791
+E,costs x1.5,test,390,-0.1356,-2405.0,0.826
+E,costs x2.0,development,1397,-0.3316,-7025.0,0.641
+E,costs x2.0,validation,469,-0.2603,-2860.0,0.742
+E,costs x2.0,test,390,-0.1622,-2940.0,0.793
+E,stop +1 tick wider,development,1394,-0.2076,-3309.0,0.806
+E,stop +1 tick wider,validation,468,-0.1913,-1572.0,0.847
+E,stop +1 tick wider,test,389,-0.0945,-1793.0,0.867
+E,neighbour E_adx25_k2,test (report only),713,-0.1306,-1795.0,0.921
+E,neighbour E_adx20_k2.5,test (report only),201,-0.1938,-2638.0,0.644

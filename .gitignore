@@ -52,3 +52,6 @@ data/fred/
 
 # VPS WinRM password for the MCP server (mcp_server/vps.py)
 .env.vps
+
+# MNQ research signal cache (rebuilt by run_research)
+research/mnq/output/cache/

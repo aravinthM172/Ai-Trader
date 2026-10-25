@@ -1,0 +1,31 @@
+regime,trades,net $,avg R,win %,kind,strategy
+high vol,1080,-3432.0,-0.0209,38.2,volatility,A
+low vol,763,2437.0,0.0054,39.3,volatility,A
+mid vol,663,8019.0,0.0749,41.3,volatility,A
+n/a,73,-449.0,-0.1128,34.2,volatility,A
+range,1159,5682.0,0.0168,40.1,trend,A
+trending,1420,893.0,0.0025,38.5,trend,A
+high vol,1278,-1948.0,-0.0422,42.0,volatility,B
+low vol,912,-1528.0,-0.0684,41.9,volatility,B
+mid vol,769,5336.0,0.0105,45.3,volatility,B
+n/a,87,23.0,-0.0247,41.4,volatility,B
+range,1380,21.0,-0.0417,42.2,trend,B
+trending,1666,1860.0,-0.0317,43.2,trend,B
+high vol,465,-2277.0,-0.2217,34.4,volatility,C
+low vol,330,-1810.0,-0.2614,34.8,volatility,C
+mid vol,283,248.0,-0.1199,41.0,volatility,C
+n/a,33,-180.0,-0.4376,30.3,volatility,C
+range,456,-428.0,-0.1809,37.3,trend,C
+trending,655,-3591.0,-0.237,35.3,trend,C
+high vol,88,4759.0,0.2112,59.1,volatility,D
+low vol,51,-511.0,0.0099,45.1,volatility,D
+mid vol,32,-305.0,-0.0109,46.9,volatility,D
+n/a,1,-33.0,-1.0,0.0,volatility,D
+range,78,-69.0,-0.0308,48.7,trend,D
+trending,94,3978.0,0.2143,55.3,trend,D
+high vol,974,-2949.0,-0.1467,30.9,volatility,E
+low vol,661,-2544.0,-0.2197,33.3,volatility,E
+mid vol,543,-528.0,-0.1767,34.4,volatility,E
+n/a,81,-626.0,-0.668,13.6,volatility,E
+range,975,-2308.0,-0.2027,32.7,trend,E
+trending,1284,-4338.0,-0.1874,31.2,trend,E

@@ -1,0 +1,20 @@
+check,value
+price_minutes_total,3638775
+duplicate_timestamps,0
+bad_ohlc,0
+sessions_in_range,2775
+sessions_no_qqq_volume,68
+sessions_too_few_minutes,113
+early_close_sessions,20
+rth_minutes_expected,1008060
+rth_minutes_present,1001852
+rth_minutes_missing_pct,0.616
+minutes_without_qqq_volume_pct,0.011
+zero_range_minutes_pct,0.02
+sessions_used,2594
+first_session,2016-01-04
+last_session,2026-10-16
+rth_close_vs_NQF_daily_return_corr,0.9353
+NQF_comparison_days,2589
+contract_rolls,"not applicable: cash-index proxy (no back-adjustment, no roll jumps)"
+bid_ask,not available (OHLC only): spread + slippage modelled as ticks in config.costs
