@@ -63,7 +63,9 @@ COMPONENTS = [
     Component("N_rsi2", "NDX100", "D1", "rsi2_trend_dip", 2.0, 4.0, "us_dip", 27_100_004),
     Component("S_rsi2", "SPX500", "D1", "rsi2_trend_dip", 2.0, 4.0, "us_dip", 27_100_005),
     Component("E_rr", "ETHUSD", "D1", "rr_trend", None, 3.0, "E_rr", 27_100_006),
-    Component("N_macd", "NDX100", "H1", "macd_zero_trend", 1.0, 6.0, "N_macd", 27_100_007),
+    # N_macd (NDX100 H1 macd_zero) REMOVED 2026-10-27: an independent rigorous re-validation (HAC t 0.54, beats only
+    # 88 % of 999 random runs, negative after dropping its top 5 % of trades, at doubled costs) failed it -- it was
+    # deployed on weaker in-sample evidence.  Magic 27_100_007 is retired; do not reuse.
 ] + [Component(f"W_{m}", m, "D1", "wyckoff_test", None, 0.0, f"W_{m}", 27_100_010 + i, hold=3 * WY_N, weekdays=True,
                plain=True) for i, m in enumerate(WYCKOFF_MARKETS)]
 BY_MAGIC = {c.magic: c for c in COMPONENTS}

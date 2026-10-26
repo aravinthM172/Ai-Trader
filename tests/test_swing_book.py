@@ -110,8 +110,8 @@ def test_component_settings():
     names = [c.name for c in sb.COMPONENTS]
     assert len(set(names)) == len(names) and len({c.magic for c in sb.COMPONENTS}) == len(names)
     assert all(27_100_000 < c.magic < 27_100_100 for c in sb.COMPONENTS)          # dashboard / publisher range
-    nm = next(c for c in sb.COMPONENTS if c.name == "N_macd")
-    assert (nm.tf, nm.sl_atr, nm.tp, sb.hold_of(nm)) == ("H1", 1.0, 6.0, 96)
+    assert not any(c.name == "N_macd" for c in sb.COMPONENTS)                     # removed 2026-10-27 (failed re-validation)
+    assert 27_100_007 not in {c.magic for c in sb.COMPONENTS}                     # its magic is retired, not reused
     w = next(c for c in sb.COMPONENTS if c.name == "W_NDX100")
     assert sb.hold_of(w) == 90 and w.weekdays and w.plain
     assert sb.entry_ok(1, 100.0, 99.9, 100.2, 5.0, plain=True)[0]               # Wyckoff: tiny stop is allowed
