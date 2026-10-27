@@ -393,7 +393,7 @@ ul.list { margin: 0; padding-left: 18px; } ul.list li { margin: 4px 0; }
 <header class="topbar">
   <div class="topbar-in">
     <div class="brand"><span class="brand-mark" aria-hidden="true">Au</span>Gold AI Trader</div>
-    <span class="bot-state" id="botState" role="status" aria-live="polite">…</span>
+    <span class="bot-tag b1" title="Bot 1: H1 momentum book (BTC/ETH/gold/USDJPY/NDX)">Bot 1</span><span class="bot-state" id="botState" role="status" aria-live="polite">…</span>
     <span class="top-why" id="botWhy"></span>
     <span class="spacer"></span>
     <button class="btn btn-start" id="btnStart" type="button" data-icon="play">Start</button>
@@ -496,6 +496,8 @@ ul.list { margin: 0; padding-left: 18px; } ul.list li { margin: 4px 0; }
       </div>
       <div class="ppane" id="pane-trades" hidden>
         <div class="small muted" id="tradesSummary" style="margin-bottom:8px"></div>
+        <div class="panel-tabs" id="tradeBotTabs" role="tablist" aria-label="Filter trade history by bot"
+             style="padding:0;margin-bottom:10px;gap:2px"></div>
         <div class="scroll" id="trades"></div>
       </div>
       <div class="ppane" id="pane-tests" hidden>
@@ -986,6 +988,19 @@ function openPositions() {
 function allTrades() {
   return [...(S.trades || []).map((t) => ({ ...t, bot: 1 })), ...(((S.bot2 || {}).trades) || []).map((t) => ({ ...t, bot: 2 }))]
     .sort((a, b) => String(a.opened_utc).localeCompare(String(b.opened_utc)));
+}
+// trade-history filter: 0 = both bots (combined), 1 = Bot 1 only, 2 = Bot 2 only
+let tradeBotFilter = 0;
+try { tradeBotFilter = Number(localStorage.getItem("tradeBotFilter")) || 0; } catch (e) {}
+function renderTradeBotTabs(counts) {
+  const T = $("tradeBotTabs"); if (!T) return; T.innerHTML = "";
+  for (const [k, label] of [[0, "All"], [1, "Bot 1"], [2, "Bot 2"]]) {
+    const b = el("button", {class: "ptab", role: "tab", type: "button", "aria-selected": String(k === tradeBotFilter),
+                            title: k === 0 ? "both bots combined" : "only Bot " + k + "'s trades"},
+      label, el("span", {class: "count"}, counts[k] ?? 0));
+    b.onclick = () => { tradeBotFilter = k; try { localStorage.setItem("tradeBotFilter", k); } catch (e) {} renderTables(); };
+    T.append(b);
+  }
 }
 // Bot 2 one-word status (its own pause flag, the shared kill switch, its process and mode)
 function bot2Status(S) {
@@ -1606,7 +1621,9 @@ function renderTables() {
   const net = (b) => closed.filter((t) => !b || t.bot === b).reduce((a, t) => a + (Number(t.pnl_usd) || 0), 0);
   $("tradesSummary").textContent = `${closed.length} closed · ${n("TP hit")} TP hit · ${n("SL hit")} SL hit · ${n("closed")} closed early · ` +
     `net ${plText(net())} (Bot 1 ${plText(net(1))} · Bot 2 ${plText(net(2))})`;
-  const tr = [...all].reverse().slice(0, 30);
+  renderTradeBotTabs({ 0: all.length, 1: all.filter((t) => t.bot === 1).length, 2: all.filter((t) => t.bot === 2).length });
+  const shown = tradeBotFilter ? all.filter((t) => t.bot === tradeBotFilter) : all;
+  const tr = [...shown].reverse().slice(0, 30);
   $("trades").replaceChildren(table(tr, [["bot", "Bot", (v, r) => botTag(r)], ["opened_utc", "Opened", (v) => v ? dtm(v) : "–"],
     ["closed_utc", "Closed", (v) => v ? dtm(v) : "–"], ["symbol", "Market", (v) => el("strong", {}, short(v))],
     ["direction", "Side", sideTag], ["volume", "Lots", null, 1], ["entry", "Entry", px, 1],
