@@ -242,6 +242,22 @@ def test_publisher_pause_keeps_trades(tmp_path):
     assert st == "done" and not kill.exists()                                              # pause is not protective
 
 
+def test_publisher_bot1_pause_stop_start_are_bot1_only(tmp_path):
+    from dashboard import publisher as pb
+    kill, b1k, b1f = tmp_path / "K", tmp_path / "B1K", tmp_path / "B1F"
+    # pause: only Bot 1's kill file, no flatten, shared kill untouched
+    st, _ = pb.execute_command({"action": "bot1_pause"}, kill=kill, bot1_kill=b1k, bot1_flatten=b1f)
+    assert st == "done" and "website pause (Bot 1)" in b1k.read_text() and not b1f.exists() and not kill.exists()
+    # stop: Bot 1 kill + flatten, shared kill still untouched
+    st, _ = pb.execute_command({"action": "bot1_stop"}, kill=kill, bot1_kill=b1k, bot1_flatten=b1f)
+    assert st == "done" and b1k.exists() and b1f.exists() and not kill.exists()
+    # start: clears Bot 1's files, starts the trader if down; shared kill left alone
+    started = []
+    st, msg = pb.execute_command({"action": "bot1_start"}, kill=kill, bot1_kill=b1k, bot1_flatten=b1f,
+                                 running=lambda: False, start_task=lambda: started.append(1))
+    assert st == "done" and not b1k.exists() and not b1f.exists() and started == [1]
+
+
 class _Acct:
     def __init__(self, login, server, balance=5000.0, trade_mode=0):
         self.login, self.server, self.balance, self.currency, self.trade_mode = login, server, balance, "USD", trade_mode

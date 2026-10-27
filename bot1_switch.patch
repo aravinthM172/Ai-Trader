@@ -1,0 +1,55 @@
+diff --git a/execution/live_multi.py b/execution/live_multi.py
+index 1c1b040..644177b 100644
+--- a/execution/live_multi.py
++++ b/execution/live_multi.py
+@@ -62,6 +62,8 @@ REPORTS = ROOT / "reports"
+ DB = STATE / "multi_live.sqlite"
+ LS = STATE / "multi_live_state.json"
+ FLATTEN = STATE / "EMERGENCY_FLATTEN"             # set by the website Emergency stop (dashboard/publisher.py)
++BOT1_KILL = STATE / "BOT1_KILL_SWITCH"            # website Bot 1 Pause/Stop (dashboard/publisher.py): Bot 1 only, not Bot 2
++BOT1_FLATTEN = STATE / "BOT1_FLATTEN"             # website Bot 1 Stop: close only Bot 1's open positions
+ COMMENT = "mom-multi"
+ MAGIC_BASE = 26_100_000
+ SL_ATR, TP_ATR = 2.0, 6.0          # target 3 -> 6 ATR on 2026-10-08 (FP backtest 2021-26: +0.008R -> +0.056R/trade)
+@@ -196,6 +198,8 @@ def live_send_allowed(account: dict) -> tuple[bool, str]:
+         return False, "LIVE_TRADING is off"
+     if safety.kill_switch_active():
+         return False, "kill switch active"
++    if BOT1_KILL.exists():
++        return False, "Bot 1 paused from the dashboard"
+     mode = _ACCOUNT_MODES.get(int(account.get("trade_mode", -1)), "unknown")
+     allowed = os.getenv("LIVE_ACCOUNT_MODE", "demo").strip().lower()
+     if mode != allowed:
+@@ -516,7 +520,8 @@ def run_once(*, now: datetime | None = None) -> dict:
+     c = _conn()
+     gw = MT5Gateway()
+     status = {"generated_utc": now.isoformat(), "symbols": syms, "risk_per_trade": RISK_PER_TRADE, "symbol_risk": SYMBOL_RISK,
+-              "kill_switch_active": safety.kill_switch_active(), "entries": {}}
++              "kill_switch_active": safety.kill_switch_active(), "bot1_paused": BOT1_KILL.exists(),
++              "bot1_flatten": BOT1_FLATTEN.exists(), "entries": {}}
+     if not syms:
+         status["error"] = "no symbols (run backtest.multi_symbol_scan or set MULTI_SYMBOLS)"
+         _write_status(status)
+@@ -562,11 +567,12 @@ def run_once(*, now: datetime | None = None) -> dict:
+         mine = [p for p in gw.positions() if p["magic"] in magics]
+ 
+         # prop-firm controls (only when a challenge rehearsal / prop account is configured)
+-        if FLATTEN.exists():
++        if FLATTEN.exists() or BOT1_FLATTEN.exists():
+             status["emergency_flatten"] = _emergency_flatten(gw, c, mine, specs, close_allowed(acct))
+             mine = [p for p in gw.positions() if p["magic"] in magics]
+             if not mine:
+                 FLATTEN.unlink(missing_ok=True)
++                BOT1_FLATTEN.unlink(missing_ok=True)
+         prop = _prop_controls(gw, c, ls, mine, specs, equity, float(acct.get("balance") or equity), now, send_ok,
+                               close_ok=close_allowed(acct))
+         if prop is not None:
+@@ -580,6 +586,8 @@ def run_once(*, now: datetime | None = None) -> dict:
+         evaluated = ls.setdefault("evaluated", {})
+         if safety.kill_switch_active():
+             status["entries"]["*"] = "kill switch active"
++        elif BOT1_KILL.exists():
++            status["entries"]["*"] = "Bot 1 paused from the dashboard"
+         elif into_bar > ENTRY_WINDOW_S:
+             status["entries"]["*"] = f"{into_bar:.0f}s into the bar > window {ENTRY_WINDOW_S:.0f}s"
+         elif prop is not None and not prop.allow_entries:

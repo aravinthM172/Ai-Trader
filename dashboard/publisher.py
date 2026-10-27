@@ -36,6 +36,8 @@ KILL = ROOT / "state" / "KILL_SWITCH"
 FLATTEN = ROOT / "state" / "EMERGENCY_FLATTEN"          # read by execution/live_multi.py
 BOT2_KILL = ROOT / "state" / "BOT2_KILL_SWITCH"         # read by execution/swing_bot.py (Bot 2 only)
 BOT2_FLATTEN = ROOT / "state" / "BOT2_FLATTEN"
+BOT1_KILL = ROOT / "state" / "BOT1_KILL_SWITCH"         # read by execution/live_multi.py (Bot 1 only)
+BOT1_FLATTEN = ROOT / "state" / "BOT1_FLATTEN"
 PROTECTIVE = ("prop controls", "edge_monitor", "drawdown breaker")
 TICK_SYMBOLS = [x.strip() for x in os.getenv("MULTI_SYMBOLS", "BTCUSD.vx,XAUUSD.vx,DAX40.vx").split(",") if x.strip()]
 
@@ -120,9 +122,10 @@ def _start_bot2() -> None:
 
 
 def execute_command(cmd: dict, *, kill=KILL, flatten=FLATTEN, start_task=None, running=trader_running,
-                    bot2_kill=BOT2_KILL, bot2_flatten=BOT2_FLATTEN, bot2_start=None, bot2_up=bot2_running) -> tuple[str, str]:
-    """Carry out a dashboard command on this PC.  Returns (status, message).  start / pause / stop act on both bots (Bot 2
-    obeys the shared kill switch); bot2_* act on Bot 2 (execution/swing_bot.py) only."""
+                    bot2_kill=BOT2_KILL, bot2_flatten=BOT2_FLATTEN, bot2_start=None, bot2_up=bot2_running,
+                    bot1_kill=BOT1_KILL, bot1_flatten=BOT1_FLATTEN) -> tuple[str, str]:
+    """Carry out a dashboard command on this PC.  Returns (status, message).  start / pause / stop act on BOTH bots (the
+    shared kill switch); bot1_* act on Bot 1 (execution/live_multi.py) only; bot2_* act on Bot 2 (execution/swing_bot.py) only."""
     from datetime import datetime, timezone
     action = cmd.get("action")
     stamp = datetime.now(timezone.utc).isoformat()
@@ -155,6 +158,29 @@ def execute_command(cmd: dict, *, kill=KILL, flatten=FLATTEN, start_task=None, r
         if kill.exists():
             msg += " The main kill switch is still on, so Bot 2 waits until you press Start."
         log.warning("WEBSITE BOT 2 START: %s", msg)
+        return "done", msg
+    if action == "bot1_pause":
+        bot1_kill.parent.mkdir(exist_ok=True)
+        bot1_kill.write_text(stamp + "  website pause (Bot 1)\n", encoding="utf-8")
+        log.warning("WEBSITE BOT 1 PAUSE")
+        return "done", "Bot 1 paused: no new Bot 1 trades. Its open trades keep their stop-loss / take-profit. Bot 2 unchanged."
+    if action == "bot1_stop":
+        bot1_kill.parent.mkdir(exist_ok=True)
+        bot1_kill.write_text(stamp + "  website stop (Bot 1)\n", encoding="utf-8")
+        bot1_flatten.write_text(stamp, encoding="utf-8")
+        log.warning("WEBSITE BOT 1 STOP: closing Bot 1 positions")
+        return "done", "Bot 1 stopped: no new Bot 1 trades, and its open trades are being closed (within ~60 s). Bot 2 unchanged."
+    if action == "bot1_start":
+        for f in (bot1_kill, bot1_flatten):
+            if f.exists():
+                f.unlink()
+        msg = "Bot 1 pause cleared."
+        if not running():
+            (start_task or _start_task)()
+            msg += " Trader was not running -> started it."
+        if kill.exists():
+            msg += " The main kill switch is still on, so Bot 1 waits until you press the global Start."
+        log.warning("WEBSITE BOT 1 START: %s", msg)
         return "done", msg
     if action == "pause":
         kill.parent.mkdir(exist_ok=True)

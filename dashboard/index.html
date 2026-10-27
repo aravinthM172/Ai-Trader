@@ -192,9 +192,9 @@ main { max-width: 1840px; margin: 0 auto; padding: 14px 16px 24px; }
 .bot-tag.b1 { color: var(--accent); background: var(--accent-soft); }
 .bot-tag.b2 { color: var(--serious); background: color-mix(in srgb, var(--serious) 15%, transparent); }
 .bot-tag.b0 { color: var(--text-muted); background: var(--surface-2); }
-.bot2-ctl { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.bot2-ctl .btn { padding: 3px 9px; font-size: 12px; }
-.bot2-ctl .bot-state { padding: 2px 9px; font-size: 11px; }
+.bot2-ctl, .bot1-ctl { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.bot2-ctl .btn, .bot1-ctl .btn { padding: 3px 9px; font-size: 12px; }
+.bot2-ctl .bot-state, .bot1-ctl .bot-state { padding: 2px 9px; font-size: 11px; }
 .botpl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: baseline; margin-top: 6px; }
 .botpl .v { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 520px) { .botpl .v { font-size: 15px; } }
@@ -393,7 +393,7 @@ ul.list { margin: 0; padding-left: 18px; } ul.list li { margin: 4px 0; }
 <header class="topbar">
   <div class="topbar-in">
     <div class="brand"><span class="brand-mark" aria-hidden="true">Au</span>Gold AI Trader</div>
-    <span class="bot-tag b1" title="Bot 1: H1 momentum book (BTC/ETH/gold/USDJPY/NDX)">Bot 1</span><span class="bot-state" id="botState" role="status" aria-live="polite">…</span>
+    <span class="bot-state" id="botState" role="status" aria-live="polite">…</span>
     <span class="top-why" id="botWhy"></span>
     <span class="spacer"></span>
     <button class="btn btn-start" id="btnStart" type="button" data-icon="play">Start</button>
@@ -410,6 +410,12 @@ ul.list { margin: 0; padding-left: 18px; } ul.list li { margin: 4px 0; }
   </div>
   <div class="topbar-in" style="padding-top:0;gap:6px 10px">
     <div class="chips" id="chips"></div>
+    <span class="bot1-ctl" id="bot1Ctl" aria-label="Bot 1 (H1 momentum book) controls">
+      <span class="bot-tag b1">Bot 1</span><span class="bot-state" id="bot1State" role="status">…</span>
+      <button class="btn btn-start" id="b1Start" type="button" title="Bot 1 only: clear its pause and start it if needed">Start</button>
+      <button class="btn btn-pause" id="b1Pause" type="button" title="Bot 1 only: no new trades, open trades keep SL / TP">Pause</button>
+      <button class="btn btn-stop" id="b1Stop" type="button" title="Bot 1 only: no new trades and close its open trades">Stop &amp; close</button>
+    </span>
     <span class="bot2-ctl" id="bot2Ctl" aria-label="Bot 2 (swing book) controls">
       <span class="bot-tag b2">Bot 2</span><span class="bot-state" id="bot2State" role="status">…</span>
       <button class="btn btn-start" id="b2Start" type="button" title="Bot 2 only: clear its pause and start it if needed">Start</button>
@@ -1002,6 +1008,22 @@ function renderTradeBotTabs(counts) {
     T.append(b);
   }
 }
+// Bot 1 one-word status (its own pause flag, the shared kill switch, its process and mode)
+function bot1Status(S) {
+  const m = ((S.multi || {}).status) || {}, p = S.processes || {};
+  if (!S.multi && !p.live_multi) return ["unknown", "NOT REPORTING", "Bot 1 has not reported"];
+  if (!p.live_multi) return ["critical", "OFF", "Bot 1 (trader) is not running — press its Start"];
+  if (m.bot1_flatten) return ["critical", "CLOSING", "closing Bot 1's trades"];
+  if (m.bot1_paused) return ["warning", "PAUSED", "Bot 1 paused from the dashboard — open trades keep SL / TP"];
+  if (S.kill_switch) return ["warning", "PAUSED", "main kill switch on (pauses both bots)"];
+  if ((S.multi || {}).age_min != null && (S.multi).age_min > 5) return ["critical", "NOT UPDATING", `Bot 1's last pass was ${(S.multi).age_min.toFixed(0)} min ago`];
+  if (m.mode && m.mode !== "LIVE") return ["warning", "DRY-RUN", `no real orders${m.send_block_reason ? ": " + m.send_block_reason : ""}`];
+  return ["good", "RUNNING", "Bot 1 taking trades"];
+}
+function renderBot1Status() {
+  const [lvl, word, why] = bot1Status(S), b = $("bot1State"); if (!b) return;
+  b.className = "bot-state s-" + lvl; b.textContent = word; b.title = why;
+}
 // Bot 2 one-word status (its own pause flag, the shared kill switch, its process and mode)
 function bot2Status(S) {
   const b = S.bot2 || {}, st = b.status || {}, p = S.processes || {};
@@ -1040,6 +1062,7 @@ function renderBotStatus() {
   const b = $("botState"); b.className = "bot-state s-" + lvl; b.textContent = word;
   const acct = a.login ? ` · ${a.login} (${[a.server, (a.type || "").toUpperCase()].filter(Boolean).join(", ")})` : "";
   $("botWhy").textContent = why + acct;
+  renderBot1Status();
   renderBot2Status();
 }
 
@@ -1906,13 +1929,17 @@ async function loadTick() {
 }
 // ---- bot controls: command -> cloud -> trading PC (polls every 3 s) ----
 let pendingAction = null;
-const CMD_WORD = (a) => ({ bot2_start: "START", bot2_pause: "PAUSE", bot2_stop: "STOP" })[a] || String(a || "").toUpperCase();
+const CMD_WORD = (a) => ({ bot1_start: "START", bot1_pause: "PAUSE", bot1_stop: "STOP",
+  bot2_start: "START", bot2_pause: "PAUSE", bot2_stop: "STOP" })[a] || String(a || "").toUpperCase();
 function askConfirm(action) {
   pendingAction = action; $("confirmBox").hidden = false; $("confirmInput").value = "";
   $("confirmInput").placeholder = "type " + CMD_WORD(action);
   $("cmdMsg").textContent = { stop: "BOTH bots: stops new trades AND closes all open bot trades at market.",
     pause: "BOTH bots: stops new trades. Open trades keep their stop-loss / take-profit.",
     start: "Clears the kill switch (both bots) and starts the trader if needed.",
+    bot1_stop: "Bot 1 only: no new Bot 1 trades AND closes Bot 1's open trades at market. Bot 2 keeps running.",
+    bot1_pause: "Bot 1 only: no new Bot 1 trades. Its open trades keep their stop-loss / take-profit. Bot 2 keeps running.",
+    bot1_start: "Bot 1 only: clears Bot 1's pause and starts it if needed.",
     bot2_stop: "Bot 2 only: no new Bot 2 trades AND closes Bot 2's open trades at market. Bot 1 keeps running.",
     bot2_pause: "Bot 2 only: no new Bot 2 trades. Its open trades keep their stop-loss / take-profit. Bot 1 keeps running.",
     bot2_start: "Bot 2 only: clears Bot 2's pause and starts it if needed." }[action];
@@ -1921,10 +1948,14 @@ function askConfirm(action) {
 $("btnStart").onclick = () => askConfirm("start");
 $("btnStop").onclick = () => askConfirm("stop");
 $("btnPause").onclick = () => askConfirm("pause");
+$("b1Start").onclick = () => askConfirm("bot1_start");
+$("b1Pause").onclick = () => askConfirm("bot1_pause");
+$("b1Stop").onclick = () => askConfirm("bot1_stop");
 $("b2Start").onclick = () => askConfirm("bot2_start");
 $("b2Pause").onclick = () => askConfirm("bot2_pause");
 $("b2Stop").onclick = () => askConfirm("bot2_stop");
 const CMD_NAMES = { start: "Start", pause: "Pause", stop: "Emergency stop", switch_account: "Account switch", settings: "Bot settings",
+  bot1_start: "Bot 1 start", bot1_pause: "Bot 1 pause", bot1_stop: "Bot 1 stop",
   bot2_start: "Bot 2 start", bot2_pause: "Bot 2 pause", bot2_stop: "Bot 2 stop" };
 function showAcct(open) {
   $("acctBox").hidden = !open; $("btnAcct").setAttribute("aria-expanded", String(open));

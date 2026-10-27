@@ -41,8 +41,10 @@ MAX_BODY = 8 * 1024 * 1024
 _TICK: dict = {}                                  # latest live prices (memory only)
 _CMD: dict = {}                                   # latest bot command from the dashboard (memory only)
 CMD_TTL = 120                                     # seconds a command waits for the PC before expiring
-ACTIONS = ("start", "stop", "pause", "switch_account", "settings", "bot2_start", "bot2_pause", "bot2_stop")
-BOT2_WORDS = {"bot2_start": "START", "bot2_pause": "PAUSE", "bot2_stop": "STOP"}      # Bot 2 only (execution/swing_bot.py)
+ACTIONS = ("start", "stop", "pause", "switch_account", "settings",
+           "bot1_start", "bot1_pause", "bot1_stop", "bot2_start", "bot2_pause", "bot2_stop")
+BOT2_WORDS = {"bot2_start": "START", "bot2_pause": "PAUSE", "bot2_stop": "STOP",      # Bot 2 only (execution/swing_bot.py)
+              "bot1_start": "START", "bot1_pause": "PAUSE", "bot1_stop": "STOP"}      # Bot 1 only (execution/live_multi.py)
 ACCOUNT_SIZES = ("6000", "15000", "25000", "50000", "100000", "200000")   # FundedNext Stellar 2-Step sizes (as dashboard/account_switch)
 SECRET_FIELDS = ("password",)                     # never returned to the page, wiped once the PC has it
 MAX_POINTS = 50_000
@@ -122,7 +124,7 @@ def new_command(body: dict) -> tuple[dict, str]:
     confirm = ("SWITCH REAL" if kind == "real" else "SWITCH") if action == "switch_account" \
         else "APPLY" if action == "settings" else BOT2_WORDS.get(action) or str(action).upper()
     if action not in ACTIONS or body.get("confirm") != confirm:
-        return {}, (f"action must be start/pause/stop/switch_account/settings/bot2_start/bot2_pause/bot2_stop, confirmed with "
+        return {}, (f"action must be one of {'/'.join(ACTIONS)}, confirmed with "
                     f"{confirm if action in ACTIONS else 'its word'}")
     cmd = {"id": f"{int(time.time() * 1000)}", "action": action, "force": bool(body.get("force")),
            "created": time.time(), "status": "pending", "message": "waiting for the trading PC"}
