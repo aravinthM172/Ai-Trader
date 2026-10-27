@@ -25,7 +25,9 @@ import pandas as pd
 from backtest.session_open_ict_all import COST
 
 BARS = Path("reports/live_pull/bars_6mkts_2026-10-27.json")
-OUT = Path("reports/master_prompt_test")
+VARIANT = sys.argv[2] if len(sys.argv) > 2 else "master"          # master | teach (prompts/teach_trader_prompt.md)
+PROMPT = {"master": "prompts/forex_master_prompt.md", "teach": "prompts/teach_trader_prompt.md"}[VARIANT]
+OUT = Path("reports/master_prompt_test" + ("" if VARIANT == "master" else f"_{VARIANT}"))
 DEC = OUT / "decisions.jsonl"
 MODEL = "claude-haiku-5-5"
 SYMS = ("XAUUSD", "ETHUSD", "BTCUSD", "NDX100", "SPX500", "USDJPY")
@@ -39,6 +41,7 @@ SCHEMA = {
         "market_regime": {"type": "string"},
         "higher_timeframe_bias": {"type": "string"},
         "selected_strategy": {"type": "string"},
+        "lean": {"type": "string", "enum": ["BUY", "SELL"]},
         "decision": {"type": "string", "enum": ["BUY", "SELL", "NO_TRADE"]},
         "entry": {"type": "number"},
         "stop_loss": {"type": "number"},
@@ -46,7 +49,7 @@ SCHEMA = {
         "reason": {"type": "string"},
     },
     "required": ["market_regime", "higher_timeframe_bias", "selected_strategy", "decision", "entry", "stop_loss",
-                 "take_profit", "reason"],
+                 "take_profit", "reason"] + (["lean"] if VARIANT == "teach" else []),
     "additionalProperties": False,
 }
 TEST_NOTE = (
@@ -115,7 +118,7 @@ def run():
     from backtest.vision_chart_study import client
     OUT.mkdir(parents=True, exist_ok=True)
     B = load()
-    system = Path("prompts/forex_master_prompt.md").read_text(encoding="utf-8") + TEST_NOTE
+    system = Path(PROMPT).read_text(encoding="utf-8") + TEST_NOTE
     done = {json.loads(l)["id"] for l in DEC.open()} if DEC.exists() else set()
     cl = client()
     for s, T in moments(B):
@@ -168,9 +171,31 @@ def outcome(B, r):
     return "time", d * (x - e) / risk - COST[s] * e / risk, m.index[-1]
 
 
+def lean_hit(B, r, k=2.0):
+    """Does price move k x H1 ATR in the leaned direction before k x H1 ATR against (5 days, M15 bars)?"""
+    s, T, d = r.sym, pd.Timestamp(r.T), 1 if r.lean == "BUY" else -1
+    h1 = B[s, "H1"]
+    a = atr(h1[h1.index + DUR["H1"] <= T])
+    m = B[s, "M15"]
+    m = m[(m.index >= T) & (m.index < T + pd.Timedelta(days=5))]
+    for _, b in m.iterrows():
+        up, dn = b.high >= r.price + k * a, b.low <= r.price - k * a
+        if up and dn:
+            return np.nan
+        if up or dn:
+            return float((up and d > 0) or (dn and d < 0))
+    return np.nan
+
+
 def score():
     B = load()
     D = pd.DataFrame([json.loads(l) for l in DEC.open()])
+    if "lean" in D:
+        D["lean_ok"] = [lean_hit(B, r) if r.lean in ("BUY", "SELL") else np.nan for r in D.itertuples()]
+        ok = D.lean_ok.dropna()
+        print(f"LEAN (2 H1-ATR up vs down first): {int(ok.sum())} right of {len(ok)} = {100 * ok.mean():.0f} % "
+              f"(coin flip 50 %, z {(ok.mean() - 0.5) / np.sqrt(0.25 / len(ok)):.2f}) | BUY leans {(D.lean == 'BUY').sum()}")
+        print(D.groupby("sym").lean_ok.mean().round(2).to_dict())
     res = [outcome(B, r) if r.decision in ("BUY", "SELL") else ("no trade", np.nan, None) for r in D.itertuples()]
     D["result"], D["R"], D["exit_t"] = zip(*res)
     D["rr"] = np.where(D.decision.isin(["BUY", "SELL"]), (D.take_profit - D.price).abs() / (D.price - D.stop_loss).abs(), np.nan)
