@@ -26,7 +26,9 @@ from backtest.session_open_ict_all import COST
 
 BARS = Path("reports/live_pull/bars_6mkts_2026-10-27.json")
 VARIANT = sys.argv[2] if len(sys.argv) > 2 else "master"          # master | teach (prompts/teach_trader_prompt.md)
-PROMPT = {"master": "prompts/forex_master_prompt.md", "teach": "prompts/teach_trader_prompt.md"}[VARIANT]
+PROMPT = {"master": "prompts/forex_master_prompt.md", "teach": "prompts/teach_trader_prompt.md",
+          "teach_data": "prompts/teach_trader_prompt.md"}[VARIANT]
+DATA = VARIANT == "teach_data"                                       # + indicator / level table as text
 OUT = Path("reports/master_prompt_test" + ("" if VARIANT == "master" else f"_{VARIANT}"))
 DEC = OUT / "decisions.jsonl"
 MODEL = "claude-haiku-5-5"
@@ -49,7 +51,7 @@ SCHEMA = {
         "reason": {"type": "string"},
     },
     "required": ["market_regime", "higher_timeframe_bias", "selected_strategy", "decision", "entry", "stop_loss",
-                 "take_profit", "reason"] + (["lean"] if VARIANT == "teach" else []),
+                 "take_profit", "reason"] + (["lean"] if VARIANT.startswith("teach") else []),
     "additionalProperties": False,
 }
 TEST_NOTE = (
@@ -114,6 +116,127 @@ def chart(B, s, T):
     return buf.getvalue(), info
 
 
+def ind_table(B, s, T) -> str:
+    """Indicator values per timeframe + key levels, all from bars closed before T."""
+    lines = ["TF   | close | EMA20 | EMA50 | EMA200 | RSI14 | MACD hist | ADX14 | ATR14 | Boll %B | 20-bar high | 20-bar low | pos in 20-bar range"]
+    for tf in ("D1", "H4", "H1", "M15"):
+        d = B[s, tf]
+        d = d[d.index + DUR[tf] <= T]
+        c, h, l = d.close, d.high, d.low
+        ema = lambda n: c.ewm(span=n, adjust=False).mean().iloc[-1] if len(c) >= n else float("nan")
+        dl = c.diff()
+        rs = dl.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean() / (-dl.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+        rsi = 100 - 100 / (1 + rs.iloc[-1])
+        macd = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
+        mh = (macd - macd.ewm(span=9, adjust=False).mean()).iloc[-1]
+        tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+        up, dn = h.diff(), -l.diff()
+        pdm = pd.Series(np.where((up > dn) & (up > 0), up, 0.0), index=d.index)
+        mdm = pd.Series(np.where((dn > up) & (dn > 0), dn, 0.0), index=d.index)
+        atr_ = tr.ewm(alpha=1 / 14, adjust=False).mean()
+        pdi = 100 * pdm.ewm(alpha=1 / 14, adjust=False).mean() / atr_
+        mdi = 100 * mdm.ewm(alpha=1 / 14, adjust=False).mean() / atr_
+        adx = (100 * (pdi - mdi).abs() / (pdi + mdi)).ewm(alpha=1 / 14, adjust=False).mean().iloc[-1]
+        m20, sd = c.rolling(20).mean().iloc[-1], c.rolling(20).std().iloc[-1]
+        bb = (c.iloc[-1] - (m20 - 2 * sd)) / (4 * sd) if sd > 0 else float("nan")
+        hi, lo = h.tail(20).max(), l.tail(20).min()
+        f = lambda x: f"{x:.5g}"
+        lines.append(f"{tf:4} | {f(c.iloc[-1])} | {f(ema(20))} | {f(ema(50))} | {f(ema(200))} | {rsi:.1f} | {f(mh)} | {adx:.1f} | "
+                     f"{f(atr_.iloc[-1])} | {bb:.2f} | {f(hi)} | {f(lo)} | {(c.iloc[-1] - lo) / (hi - lo):.0%}")
+    m = B[s, "M15"]
+    m = m[m.index < T]
+    day0 = T.normalize()
+    prev_day = m[(m.index >= day0 - pd.Timedelta(days=1)) & (m.index < day0)]
+    wk0 = day0 - pd.Timedelta(days=T.weekday())
+    prev_wk = m[(m.index >= wk0 - pd.Timedelta(days=7)) & (m.index < wk0)]
+    asia = m[(m.index >= day0) & (m.index < day0 + pd.Timedelta(hours=7))]
+    lv = lambda x, n: f"{n} high {x.high.max():.5g} / low {x.low.min():.5g}" if len(x) else f"{n} UNKNOWN"
+    h1 = B[s, "H1"]
+    h1 = h1[h1.index + DUR["H1"] <= T].tail(10)
+    last = "; ".join(f"O {r.open:.5g} H {r.high:.5g} L {r.low:.5g} C {r.close:.5g}" for r in h1.itertuples())
+    return ("\nINDICATORS (bars closed before now):\n" + "\n".join(lines) + "\nLEVELS: " + lv(prev_day, "previous day") + "; "
+            + lv(prev_wk, "previous week") + "; " + lv(asia, "today's Asian session (00-07 UTC)")
+            + "\nLAST 10 H1 CANDLES (oldest first): " + last + "\n" + ict_block(B, s, T, prev_day, prev_wk))
+
+
+def swings(d, k=2):
+    """Fractal swing highs / lows (k bars each side), only ones confirmed before the last bar."""
+    h, l = d.high.to_numpy(), d.low.to_numpy()
+    sh = [i for i in range(k, len(d) - k) if h[i] == h[i - k:i + k + 1].max()]
+    sl = [i for i in range(k, len(d) - k) if l[i] == l[i - k:i + k + 1].min()]
+    return sh, sl
+
+
+def ict_block(B, s, T, prev_day, prev_wk) -> str:
+    """ICT / SMC reading as numbers: structure (BOS / CHoCH), unfilled FVGs, order blocks, premium / discount,
+    equal highs / lows, liquidity sweeps, killzone - all from bars closed before T."""
+    out = ["ICT / SMC (computed, bars closed before now):"]
+    px = None
+    for tf in ("H4", "H1", "M15"):
+        d = B[s, tf]
+        d = d[d.index + DUR[tf] <= T].tail(150).reset_index()
+        o, h, l, c = (d[k].to_numpy() for k in ("open", "high", "low", "close"))
+        px = c[-1] if tf == "M15" else px
+        a = atr(d.set_index("time"))
+        sh, sl = swings(d)
+        # structure: walk closes through swing levels in time order
+        trend, events = 0, []
+        for i in range(len(d)):
+            hs = [j for j in sh if j + 2 < i]
+            ls = [j for j in sl if j + 2 < i]
+            if hs and c[i] > h[hs[-1]] and (i == 0 or c[i - 1] <= h[hs[-1]]):
+                events.append(("CHoCH up" if trend < 0 else "BOS up", i, h[hs[-1]]))
+                trend = 1
+            if ls and c[i] < l[ls[-1]] and (i == 0 or c[i - 1] >= l[ls[-1]]):
+                events.append(("CHoCH down" if trend > 0 else "BOS down", i, l[ls[-1]]))
+                trend = -1
+        ev = events[-1] if events else None
+        st = f"last {ev[0]} at {ev[2]:.5g}, {len(d) - 1 - ev[1]} bars ago" if ev else "no break"
+        # unfilled fair value gaps (last 60 bars), nearest above / below price
+        gaps = []
+        for i in range(max(2, len(d) - 60), len(d)):
+            if l[i] > h[i - 2] and l[i + 1:].min(initial=np.inf) > h[i - 2]:
+                gaps.append(("bull", h[i - 2], l[i]))
+            if h[i] < l[i - 2] and h[i + 1:].max(initial=-np.inf) < l[i - 2]:
+                gaps.append(("bear", h[i], l[i - 2]))
+        last = c[-1]
+        above = sorted([g for g in gaps if g[1] > last], key=lambda g: g[1])[:1]
+        below = sorted([g for g in gaps if g[2] < last], key=lambda g: -g[2])[:1]
+        fv = ", ".join(f"{g[0]} FVG {g[1]:.5g}-{g[2]:.5g} ({'above' if g in above else 'below'})" for g in above + below) or "none unfilled"
+        # order blocks: last opposite candle before the latest displacement (body > 1.5 ATR)
+        ob = []
+        for side in (1, -1):
+            idx = [i for i in range(1, len(d)) if side * (c[i] - o[i]) > 1.5 * a]
+            if idx:
+                j = idx[-1] - 1
+                while j > 0 and side * (c[j] - o[j]) > 0:
+                    j -= 1
+                ob.append(f"{'bullish' if side > 0 else 'bearish'} OB {l[j]:.5g}-{h[j]:.5g} ({len(d) - 1 - j} bars ago)")
+        # equal highs / lows among the last swings
+        eqh = [h[a_] for a_, b_ in zip(sh[-6:], sh[-5:]) if abs(h[a_] - h[b_]) < 0.1 * a]
+        eql = [l[a_] for a_, b_ in zip(sl[-6:], sl[-5:]) if abs(l[a_] - l[b_]) < 0.1 * a]
+        rng_hi, rng_lo = (h[sh[-1]] if sh else h.max()), (l[sl[-1]] if sl else l.min())
+        hi_, lo_ = max(rng_hi, h[-20:].max()), min(rng_lo, l[-20:].min())
+        pd_ = (last - lo_) / (hi_ - lo_) if hi_ > lo_ else 0.5
+        out.append(f"{tf}: structure {st}; {fv}; {'; '.join(ob) or 'no displacement OB'}; "
+                   f"dealing range {lo_:.5g}-{hi_:.5g}, price at {pd_:.0%} ({'premium' if pd_ > 0.5 else 'discount'}, equilibrium {(hi_ + lo_) / 2:.5g}); "
+                   f"equal highs {', '.join(f'{x:.5g}' for x in eqh) or 'none'}; equal lows {', '.join(f'{x:.5g}' for x in eql) or 'none'}")
+    # liquidity sweeps of the previous day / week high-low in the last 4 hours
+    m = B[s, "M15"]
+    m = m[(m.index < T) & (m.index >= T - pd.Timedelta(hours=4))]
+    sw = []
+    for nm, x in (("previous day", prev_day), ("previous week", prev_wk)):
+        if len(x) and len(m):
+            if m.high.max() > x.high.max() and m.close.iloc[-1] < x.high.max():
+                sw.append(f"buy-side liquidity above the {nm} high {x.high.max():.5g} swept and price back below")
+            if m.low.min() < x.low.min() and m.close.iloc[-1] > x.low.min():
+                sw.append(f"sell-side liquidity below the {nm} low {x.low.min():.5g} swept and price back above")
+    hr = T.hour + T.minute / 60
+    kz = "London killzone" if 7 <= hr < 10 else "New York killzone" if 12 <= hr < 15 else "London close" if 15 <= hr < 16 else "outside killzones"
+    out.append("Liquidity (last 4 h): " + ("; ".join(sw) or "no sweep of previous day/week high or low") + f". Session: {kz}.")
+    return "\n".join(out)
+
+
 def run():
     from backtest.vision_chart_study import client
     OUT.mkdir(parents=True, exist_ok=True)
@@ -132,6 +255,8 @@ def run():
                 f"Time now: {T:%A} {T:%H:%M} UTC (date hidden). ATR(14): D1 {a['D1']:.5g}, H4 {a['H4']:.5g}, "
                 f"H1 {a['H1']:.5g}, M15 {a['M15']:.5g}. Round-trip cost about {COST[s] * px:.5g} price units. "
                 f"Account $15,000, risk 0.25 % per trade. Macro / news: UNKNOWN. Decide now: BUY, SELL or NO_TRADE.")
+        if DATA:
+            text += ind_table(B, s, T)
         m = cl.messages.create(
             model=MODEL, max_tokens=8000,
             system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
