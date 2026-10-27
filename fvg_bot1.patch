@@ -1,0 +1,37 @@
+diff --git a/execution/live_multi.py b/execution/live_multi.py
+index 99638a3..1c1b040 100644
+--- a/execution/live_multi.py
++++ b/execution/live_multi.py
+@@ -51,7 +51,7 @@ from news.filter import NewsFilter
+ from risk import account_risk, margin_cap
+ from risk import portfolio_guard as pg
+ from risk import prop_controls
+-from strategy import bot_settings, btc_h1_signal, calm_filter, regime_filter, reversal_exit, weekend_flat
++from strategy import bot_settings, btc_h1_signal, calm_filter, fvg_filter, regime_filter, reversal_exit, weekend_flat
+ 
+ load_dotenv()
+ log = get_logger("multi.live", filename="multi_live.log")
+@@ -127,6 +127,10 @@ LONG_ONLY_SYMBOLS = regime_filter.parse_symbols(os.getenv("MULTI_LONG_ONLY_SYMBO
+ # fails, on strong signals only 2.9 % (pooled +0.26R per trade for the strongest third against +0.10 to +0.13R).
+ STRONG_ONLY_SYMBOLS = regime_filter.parse_symbols(os.getenv("MULTI_STRONG_ONLY_SYMBOLS", ""))
+ STRONG_RSI = _env_f("MULTI_STRONG_RSI", 65.0)
++# fair-value-gap entry filter (strategy/fvg_filter.py), e.g. MULTI_FVG_SYMBOLS=BTCUSD,ETHUSD,USDJPY,XAUUSD: a signal is
++# taken only when a FVG sits in its direction in the last 5 completed H1 bars.  Validated 2026-10-27 (strict gate:
++# HAC t 3.55, beats 100 % of 999 random-drop runs, Dukascopy t 2.82 at 2x cost; keeps ~93 % of signals).  Empty = off.
++FVG_SYMBOLS = regime_filter.parse_symbols(os.getenv("MULTI_FVG_SYMBOLS", ""))
+ # per-symbol ceiling on one trade's risk, e.g. MULTI_SYMBOL_MAX_RISK=NDX100=0.004: a min lot above it is skipped.
+ # Can only tighten MULTI_MAX_RISK_PER_TRADE (the parser rejects larger values).
+ SYMBOL_MAX_RISK = parse_symbol_risk(os.getenv("MULTI_SYMBOL_MAX_RISK", ""))
+@@ -657,6 +661,12 @@ def _evaluate_symbol(gw, mt5, c, s, spec, group, due, now, equity, news, gst, se
+             return {**out, "decision": "retry", "reason": f"calm filter: {why}"}
+         if not calm:
+             return {**out, "decision": "blocked", "reason": f"jumpy market: {why}", "final": True}
++    if s in FVG_SYMBOLS:
++        ok, why = fvg_filter.allowed(done, sig.decision)
++        if ok is None:                                       # not enough bars yet: try again next pass
++            return {**out, "decision": "retry", "reason": f"fvg: {why}"}
++        if not ok:
++            return {**out, "decision": "blocked", "reason": f"fvg: {why}", "final": True}
+     ev = news.blocking_event(s, now)
+     if news.is_blocked(s, now):
+         return {**out, "decision": "blocked", "reason": f"news: {ev['event'] if ev else 'calendar unavailable'}", "final": True}
