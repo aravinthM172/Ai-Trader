@@ -1,9 +1,14 @@
 import base64
+import gzip
+import http.client
 import json
+import threading
 from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from dashboard import cloud_app as ca
 from dashboard import data as dd
@@ -48,15 +53,6 @@ def test_cloud_auth_helpers():
     assert not ca.basic_ok(good, "", "")                          # no credentials configured -> reject
 
 
-def test_store_and_state_keep_equity_per_account(tmp_path):
-    ca.store({"market": {"account": {"login": 1, "equity": 5000, "balance": 5000}}}, data_dir=tmp_path)
-    st = ca.state(data_dir=tmp_path)
-    assert st["received_utc"] and len(st["equity_history"]) == 1
-    ca.store({"market": {"account": {"login": 2, "equity": 99, "balance": 99}}}, data_dir=tmp_path)
-    assert [h["login"] for h in ca.state(data_dir=tmp_path)["equity_history"]] == [2]
-    assert json.loads((tmp_path / "latest.json").read_text())["market"]["account"]["login"] == 2
-
-
 FN = {"name": "FundedNext Stellar 2-Step", "targets": [0.08, 0.05], "min_days": [5, 5], "daily_loss": 0.05, "max_loss": 0.10,
       "daily_base": "initial", "day_reset_utc_hour": 21, "inactivity_days": 30, "count_opens": True}
 
@@ -97,64 +93,6 @@ def test_rules_news_window_and_position_caps():
     st = _rules(trades=trades, news_events=[{"time_utc": "2026-10-07T18:00:00+00:00", "event": "FOMC"}])
     assert st["Max open positions"] == "fail" and st["Positions per market group"] == "fail"
     assert st["News window (funded only: trades within 5 min of high-impact news)"] == "info"   # evaluation phase
-
-
-def test_tick_endpoint_roundtrip(tmp_path, monkeypatch):
-    import gzip, threading, urllib.request
-    from http.server import ThreadingHTTPServer
-    monkeypatch.setenv("DASHBOARD_PUSH_TOKEN", "tok"); monkeypatch.setenv("DASHBOARD_USER", "u"); monkeypatch.setenv("DASHBOARD_PASSWORD", "p")
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), ca.Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{srv.server_port}"
-    body = gzip.compress(json.dumps({"symbols": {"BTCUSD.vx": {"bid": 85000.5, "ask": 85030, "time_utc": "2026-10-05T10:00:01+00:00"}}}).encode())
-    req = urllib.request.Request(url + "/api/tick", data=body, method="POST",
-                                 headers={"Authorization": "Bearer tok", "Content-Encoding": "gzip"})
-    assert urllib.request.urlopen(req).status == 200
-    got = json.load(urllib.request.urlopen(urllib.request.Request(
-        url + "/api/tick", headers={"Authorization": "Basic " + base64.b64encode(b"u:p").decode()})))
-    assert got["symbols"]["BTCUSD.vx"]["bid"] == 85000.5 and got["received"] > 0
-    srv.shutdown()
-
-
-def _server(monkeypatch):
-    import threading
-    from http.server import ThreadingHTTPServer
-    monkeypatch.setenv("DASHBOARD_PUSH_TOKEN", "tok"); monkeypatch.setenv("DASHBOARD_USER", "u"); monkeypatch.setenv("DASHBOARD_PASSWORD", "p")
-    ca._CMD.clear()
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), ca.Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, f"http://127.0.0.1:{srv.server_port}"
-
-
-def _req(url, *, data=None, basic=False, bearer=False):
-    import urllib.request, urllib.error
-    h = {"Content-Type": "application/json"}
-    if basic:
-        h["Authorization"] = "Basic " + base64.b64encode(b"u:p").decode()
-    if bearer:
-        h["Authorization"] = "Bearer tok"
-    r = urllib.request.Request(url, data=None if data is None else json.dumps(data).encode(), headers=h,
-                               method="GET" if data is None else "POST")
-    try:
-        with urllib.request.urlopen(r) as resp:
-            return resp.status, json.loads(resp.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        return e.code, {}
-
-
-def test_command_flow_page_to_pc_and_back(monkeypatch):
-    srv, url = _server(monkeypatch)
-    assert _req(url + "/api/command", data={"action": "stop", "confirm": "NOPE"}, basic=True)[0] == 400
-    assert _req(url + "/api/command", data={"action": "stop", "confirm": "STOP"})[0] == 401          # no login
-    code, cmd = _req(url + "/api/command", data={"action": "stop", "confirm": "STOP"}, basic=True)
-    assert code == 200 and cmd["status"] == "pending"
-    assert _req(url + "/api/command/next")[0] == 401                                                   # PC needs token
-    _, nxt = _req(url + "/api/command/next", bearer=True)
-    assert nxt["id"] == cmd["id"] and nxt["action"] == "stop"
-    _req(url + "/api/command/ack", data={"id": cmd["id"], "status": "done", "message": "ok"}, bearer=True)
-    _, st = _req(url + "/api/command", basic=True)
-    assert st["status"] == "done" and _req(url + "/api/command/next", bearer=True)[1] == {}
-    srv.shutdown()
 
 
 def test_publisher_execute_stop_and_start(tmp_path):
@@ -204,34 +142,6 @@ def test_add_blocks_uses_group_cap_from_env(monkeypatch):
     assert mkt["symbols"]["ETHUSD"]["blocks"] == ["group limit: BTCUSD already open in Crypto (max 1)"]
     assert mkt["symbols"]["ETHUSD"]["blocks_forming"] == mkt["symbols"]["ETHUSD"]["blocks"]
     assert mkt["symbols"]["BTCUSD"]["blocks"] == ["SELL already open (one per pair)"]
-
-def test_switch_account_password_reaches_pc_once_and_never_the_page(monkeypatch):
-    srv, url = _server(monkeypatch)
-    body = {"action": "switch_account", "confirm": "SWITCH", "login": "12345678", "server": "FundedNext-Server 2",
-            "password": "s3cret!", "close_first": True, "account_type": "demo", "account_size": "15000", "phase": "1"}
-    assert _req(url + "/api/command", data={**body, "confirm": "STOP"}, basic=True)[0] == 400
-    assert _req(url + "/api/command", data={**body, "login": "12ab"}, basic=True)[0] == 400
-    assert _req(url + "/api/command", data={**body, "password": ""}, basic=True)[0] == 400
-    code, cmd = _req(url + "/api/command", data=body, basic=True)
-    assert code == 200 and "password" not in cmd and cmd["login"] == "12345678"
-    assert "password" not in _req(url + "/api/command", basic=True)[1]                    # page never sees it
-    _, nxt = _req(url + "/api/command/next", bearer=True)
-    assert nxt["password"] == "s3cret!" and nxt["close_first"] is True
-    assert "password" not in ca._CMD and ca._CMD["status"] == "running"                  # wiped after pickup
-    assert _req(url + "/api/command/next", bearer=True)[1] == {}
-    srv.shutdown()
-
-
-def test_unclaimed_switch_password_is_wiped_on_expiry(monkeypatch):
-    srv, url = _server(monkeypatch)
-    _req(url + "/api/command", data={"action": "switch_account", "confirm": "SWITCH", "login": "123456",
-                                     "server": "S", "password": "pw", "account_type": "demo",
-                                     "account_size": "6000", "phase": "1"}, basic=True)
-    ca._CMD["created"] -= ca.CMD_TTL + 1
-    assert _req(url + "/api/command/next", bearer=True)[1] == {}
-    assert ca._CMD["status"] == "expired" and "password" not in ca._CMD
-    srv.shutdown()
-
 
 def test_publisher_pause_keeps_trades(tmp_path):
     from dashboard import publisher as pb
@@ -354,17 +264,6 @@ def test_account_switch_validates_and_skips_same_account(tmp_path):
     assert st == "done" and "Already" in msg and calls == []
 
 
-def test_switch_to_real_needs_switch_real_confirmation(monkeypatch):
-    srv, url = _server(monkeypatch)
-    body = {"action": "switch_account", "login": "123456", "server": "S", "password": "pw", "account_type": "real",
-            "account_size": "15000", "phase": "1"}
-    assert _req(url + "/api/command", data={**body, "confirm": "SWITCH"}, basic=True)[0] == 400
-    code, cmd = _req(url + "/api/command", data={**body, "confirm": "SWITCH REAL"}, basic=True)
-    assert code == 200 and cmd["account_type"] == "real"
-    assert _req(url + "/api/command", data={**body, "account_type": "", "confirm": "SWITCH"}, basic=True)[0] == 400
-    srv.shutdown()
-
-
 def test_account_switch_sets_live_account_mode_and_keeps_other_env_lines(tmp_path):
     env = tmp_path / ".env"
     env.write_text("LIVE_TRADING=true\n# LIVE_ACCOUNT_MODE=demo  (comment stays)\nLIVE_ACCOUNT_MODE=demo\nX=1\n")
@@ -400,18 +299,6 @@ def test_account_switch_requires_size_and_phase(tmp_path):
     assert "account size" in sw.validate({**base, "account_size": "7000", "phase": "1"})[3]
     assert "phase" in sw.validate({**base, "account_size": "6000"})[3]
     assert "phase" in sw.validate({**base, "account_size": "6000", "phase": "3"})[3]
-
-
-def test_cloud_rejects_switch_without_valid_size(monkeypatch):
-    srv, url = _server(monkeypatch)
-    body = {"action": "switch_account", "confirm": "SWITCH", "login": "123456", "server": "S", "password": "pw",
-            "account_type": "demo", "phase": "1"}
-    assert _req(url + "/api/command", data=body, basic=True)[0] == 400
-    assert _req(url + "/api/command", data={**body, "account_size": "7000"}, basic=True)[0] == 400
-    assert _req(url + "/api/command", data={**body, "account_size": "15000", "phase": "x"}, basic=True)[0] == 400
-    code, cmd = _req(url + "/api/command", data={**body, "account_size": "15000"}, basic=True)
-    assert code == 200 and cmd["account_size"] == 15000 and cmd["phase"] == "1"
-    srv.shutdown()
 
 
 def test_account_switch_seeds_challenge_from_chosen_size(tmp_path):
@@ -511,19 +398,6 @@ def test_rules_panel_names_the_firm_from_the_tracker(monkeypatch):
     assert {r["limit"] for r in firm} >= {"≥ 5", "< 5% of the starting balance, open + closed", "< 10% (never below $13,500)"}
 
 
-def test_airdrops_store_and_read(tmp_path):
-    assert "error" in ca.airdrops(data_dir=tmp_path)
-    ca.store_airdrops({"candidates": [{"name": "X", "new": True}], "news": []}, data_dir=tmp_path)
-    got = ca.airdrops(data_dir=tmp_path)
-    assert got["candidates"][0]["name"] == "X" and "received_utc" in got
-
-
-def test_crypto_page_linked_from_dashboard():
-    html = (ca.HERE / "index.html").read_text(encoding="utf-8")
-    assert 'href="/crypto"' in html and 'target="_blank"' in html
-    assert "/api/airdrops" in (ca.HERE / "crypto.html").read_text(encoding="utf-8")
-
-
 def test_publisher_bot2_pause_stop_start_leave_bot1_alone(tmp_path):
     from dashboard import publisher as pb
     kill, flat, b2k, b2f = tmp_path / "K", tmp_path / "F", tmp_path / "B2K", tmp_path / "B2F"
@@ -544,10 +418,420 @@ def test_publisher_labels_positions_by_bot():
     assert pb.bot_of(26_100_000 + 12345) == 1 and pb.bot_of(27_100_003) == 2 and pb.bot_of(0) == 0 and pb.bot_of(None) == 0
 
 
-def test_cloud_accepts_bot2_commands_with_their_words():
-    from dashboard import cloud_app as ca
-    for action, word in (("bot2_pause", "PAUSE"), ("bot2_stop", "STOP"), ("bot2_start", "START")):
-        cmd, err = ca.new_command({"action": action, "confirm": word})
-        assert not err and cmd["action"] == action
-        assert ca.new_command({"action": action, "confirm": action.upper()})[1]
-    assert ca.new_command({"action": "bot2_delete", "confirm": "BOT2_DELETE"})[1]
+# ---- trading journal (/journal) --------------------------------------------------------------------------
+def _trade(ticket=101, **over):
+    return {"id": ticket, "n": 1, "a": "Test account", "y": "XAUUSD", "s": "Buy", "l": 0.1, "o": "2026-01-05 10:00:00",
+            "c": "2026-01-05 10:30:00", "e": 2000, "x": 2001.5, "sl": None, "tp": None, "g": 15.0, "k": -0.7, "w": 0,
+            "net": 14.3, "i": "a.png", **over}
+
+
+def _upload(*trades):
+    return {"trades": list(trades) or [_trade()], "images": {"a.png": "data:image/jpeg;base64,AAAA"},
+            "about": {"checked": "today", "points": ["made up"]}}
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    monkeypatch.setenv("DASHBOARD_PUSH_TOKEN", "tok"); monkeypatch.setenv("DASHBOARD_USER", "u"); monkeypatch.setenv("DASHBOARD_PASSWORD", "p")
+    monkeypatch.setattr(ca, "DATA", tmp_path)
+    monkeypatch.setattr(ca.time, "sleep", lambda s: None)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), ca.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_port, tmp_path
+    srv.shutdown()
+    srv.server_close()
+
+
+BASIC = {"Authorization": "Basic " + base64.b64encode(b"u:p").decode()}
+BEARER = {"Authorization": "Bearer tok", "Content-Encoding": "gzip"}
+JSON = {**BASIC, "Content-Type": "application/json"}
+
+
+def _call(port, method, path, body=None, headers=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    c.request(method, path, body=body, headers=headers or {})
+    r = c.getresponse()
+    data = r.read()
+    c.close()
+    return r.status, dict(r.getheaders()), data
+
+
+def _post_upload(port, obj, headers=BEARER):
+    return _call(port, "POST", "/api/journal", gzip.compress(json.dumps(obj).encode()), headers)[0]
+
+
+def _post_note(port, obj, headers=JSON):
+    return _call(port, "POST", "/api/journal/notes", json.dumps(obj).encode(), headers)[0]
+
+
+def _get(port, path):
+    status, _, data = _call(port, "GET", path, headers=BASIC)
+    return status, json.loads(data)
+
+
+def test_journal_needs_login(site):
+    port, _ = site
+    for path in ("/", "/journal", "/api/journal", "/api/journal/notes"):
+        assert _call(port, "GET", path)[0] == 401
+        assert _call(port, "GET", path, headers={"Authorization": "Bearer tok"})[0] == 401
+    assert _call(port, "GET", "/healthz")[0] == 200
+    assert _post_note(port, {"ticket": 101, "fields": {"why": "x"}}, {"Content-Type": "application/json"}) == 401
+    assert _post_upload(port, _upload(), {**BASIC, "Content-Encoding": "gzip"}) == 401          # the login cannot upload
+    assert _post_upload(port, _upload(), {"Authorization": "Bearer wrong", "Content-Encoding": "gzip"}) == 401
+
+
+def test_journal_page_served_and_bot_endpoints_gone(site):
+    port, _ = site
+    status, headers, _ = _call(port, "GET", "/", headers=BASIC)
+    assert status == 302 and headers["Location"] == "/journal"
+    status, headers, page = _call(port, "GET", "/journal", headers=BASIC)
+    assert status == 200 and headers["Content-Type"].startswith("text/html") and b"My Trading Dashboard" in page
+    for path in ("/crypto", "/api/state", "/api/command", "/api/airdrops", "/api/tick"):
+        assert _call(port, "GET", path, headers=BASIC)[0] == 404
+    for path in ("/api/command", "/api/push", "/api/tick", "/api/airdrops", "/api/command/ack"):
+        assert _call(port, "POST", path, b'{"action":"stop","confirm":"STOP"}', JSON)[0] == 404
+
+
+def test_journal_upload_drops_account_ids(site):
+    port, data = site
+    assert _get(port, "/api/journal")[1]["trades"] == []
+    assert _post_upload(port, _upload(_trade(aid=999, cyc=3, secret="x"))) == 200
+    got = _get(port, "/api/journal")[1]
+    assert got["trades"] == [_trade()] and got["uploaded_utc"] and got["about"]["points"] == ["made up"]
+    assert "999" not in (data / "journal.json").read_text()
+
+
+def test_journal_bad_uploads_keep_the_old_trades(site):
+    port, _ = site
+    assert _post_upload(port, _upload()) == 200
+    bad = [[], {"trades": []}, _upload(_trade(), _trade()), _upload(_trade(id="1")), _upload(_trade(net="<b>")),
+           _upload(_trade(i="missing.png")), {**_upload(), "images": {"a.png": "javascript:alert(1)"}}]
+    for obj in bad:
+        assert _post_upload(port, obj) == 400, obj
+    assert _call(port, "POST", "/api/journal", b"not gzip", BEARER)[0] == 400
+    bomb = gzip.compress(b" " * (ca.MAX_UNPACKED + 10))
+    assert _call(port, "POST", "/api/journal", bomb, BEARER)[0] == 400
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)        # announce too much, send nothing
+    c.putrequest("POST", "/api/journal")
+    c.putheader("Authorization", "Bearer tok")
+    c.putheader("Content-Length", str(ca.MAX_BODY + 1))
+    c.endheaders()
+    assert c.getresponse().status == 413
+    c.close()
+    assert [t["id"] for t in _get(port, "/api/journal")[1]["trades"]] == [101]
+
+
+def test_journal_notes_save_merge_and_reload(site):
+    port, data = site
+    _post_upload(port, _upload())
+    assert _get(port, "/api/journal/notes") == (200, {})
+    assert _post_note(port, {"ticket": 101, "fields": {"setup": "sweep", "why": "<img src=x>"}}) == 200
+    assert _post_note(port, {"ticket": 101, "fields": {"lesson": "wait"}}) == 200               # other fields stay
+    assert _get(port, "/api/journal/notes")[1] == {"101": {"setup": "sweep", "why": "<img src=x>", "lesson": "wait"}}
+    assert _post_note(port, {"ticket": 101, "fields": {"setup": ""}}) == 200                    # clearing is allowed
+    assert ca.notes(data_dir=data)["101"]["setup"] == ""
+
+
+def test_journal_notes_survive_a_new_upload(site):
+    port, data = site
+    _post_upload(port, _upload())
+    _post_note(port, {"ticket": 101, "fields": {"lesson": "keep me"}})
+    before = (data / "journal_notes.json").read_bytes()
+    assert _post_upload(port, _upload(_trade(202))) == 200                                      # 101 no longer listed
+    assert (data / "journal_notes.json").read_bytes() == before
+
+
+def test_journal_notes_reject_bad_input(site):
+    port, data = site
+    _post_upload(port, _upload())
+    ok = {"ticket": 101, "fields": {"why": "x"}}
+    for bad in ([], {"ticket": 101}, {"ticket": "101", "fields": {"why": "x"}}, {"ticket": 101, "fields": {}},
+                {"ticket": 101, "fields": {"admin": "x"}}, {"ticket": 101, "fields": {"why": 5}},
+                {"ticket": 101, "fields": {"why": "x" * (ca.MAX_NOTE_FIELD + 1)}}, {**ok, "extra": 1},
+                {"ticket": 101, "fields": {"why": "\ud800"}}):
+        assert _post_note(port, bad) == 400, bad
+    assert _post_note(port, {"ticket": 555, "fields": {"why": "x"}}) == 404
+    assert _call(port, "POST", "/api/journal/notes", b"{oops", JSON)[0] == 400
+    assert not (data / "journal_notes.json").exists()
+
+
+def test_journal_notes_reject_other_websites(site):
+    port, data = site
+    _post_upload(port, _upload())
+    ok = {"ticket": 101, "fields": {"why": "x"}}
+    for headers in ({**BASIC, "Content-Type": "text/plain"}, BASIC,
+                    {**JSON, "Origin": "https://evil.example"}, {**JSON, "Origin": "null"},
+                    {**JSON, "Sec-Fetch-Site": "cross-site"}, {**JSON, "Sec-Fetch-Site": "same-site"}):
+        assert _post_note(port, ok, headers) == 403, headers
+    assert not (data / "journal_notes.json").exists()
+    same = {**JSON, "Origin": f"http://127.0.0.1:{port}", "Sec-Fetch-Site": "same-origin"}
+    assert _post_note(port, ok, same) == 200
+
+
+def test_journal_unreadable_notes_are_never_overwritten(site):
+    port, data = site
+    _post_upload(port, _upload())
+    for broken in (b"{half a fi", b"[1, 2]", b"\xff\xfe\x00"):
+        (data / "journal_notes.json").write_bytes(broken)
+        assert _call(port, "GET", "/api/journal/notes", headers=BASIC)[0] == 500
+        assert _post_note(port, {"ticket": 101, "fields": {"why": "x"}}) == 500
+        assert _post_upload(port, _upload()) == 200
+        assert (data / "journal_notes.json").read_bytes() == broken
+
+
+def test_journal_parallel_saves_lose_nothing(site):
+    port, data = site
+    _post_upload(port, _upload(*[_trade(i) for i in range(1, 21)]))
+    ts = [threading.Thread(target=_post_note, args=(port, {"ticket": i, "fields": {"why": str(i)}})) for i in range(1, 21)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert len(ca.notes(data_dir=data)) == 20
+
+
+def test_push_journal_builds_and_uploads(site, tmp_path_factory, capsys):
+    from PIL import Image
+
+    from tools import push_journal as pj
+    port, _ = site
+    src = tmp_path_factory.mktemp("src")
+    (src / "charts").mkdir()
+    Image.new("RGBA", (8, 8)).save(src / "charts" / "a.png")
+    (src / "final.json").write_text(json.dumps([{
+        "ticket": 7, "n": 1, "acct": "Test", "symbol": "XAUUSD", "type": 1, "lot": None, "o": "2026-01-05 10:00:00",
+        "c": "2026-01-05 10:01:00", "open_price": 2000, "close_price": 1999, "profit": 10.0, "commission": -1.0,
+        "swap": 0, "net": 9.0, "img": "a.png", "aid": 123456789, "cyc": 4}]))
+    assert pj.main(["--dry-run", "--src", str(src)]) == 0
+    assert "trades: 1" in capsys.readouterr().out
+    built = pj.build(src)
+    assert built["trades"][0]["s"] == "Sell" and "123456789" not in json.dumps(built)
+    assert pj.upload(pj.pack(built)[0], url=f"http://127.0.0.1:{port}", token="tok")["trades"] == 1
+
+
+def test_widget_journal_url(tmp_path):
+    import sys
+    sys.path.insert(0, str(ca.HERE.parent / "tools"))
+    w = pytest.importorskip("mt5_widget")                    # untracked desktop tool; import does not touch MT5
+    assert w.journal_url(tmp_path) == ""
+    (tmp_path / ".env.dashboard").write_text('OTHER=1\nDASHBOARD_URL="https://example.test/"\n')
+    assert w.journal_url(tmp_path) == "https://example.test/journal"
+
+
+# ---- live accounts from the desktop widgets ----------------------------------------------------------------
+def _deal(pid, entry, type_, volume, price, t, profit=0.0, commission=-1.0):
+    from types import SimpleNamespace
+    return SimpleNamespace(position_id=pid, entry=entry, type=type_, volume=volume, price=price, time=t, symbol="XAUUSD",
+                           profit=profit, commission=commission, swap=0.0, fee=0.0)
+
+
+def test_live_feed_closed_trades_from_deals():
+    from tools import live_feed as lf
+    deals = [_deal(1, 0, 0, 0.2, 100.0, 7200 + 10), _deal(1, 1, 1, 0.1, 110.0, 7200 + 20, profit=100),
+             _deal(1, 1, 1, 0.1, 120.0, 7200 + 30, profit=200),              # closed in two parts
+             _deal(2, 0, 1, 0.5, 100.0, 7200 + 40), _deal(2, 1, 0, 0.2, 90.0, 7200 + 50, profit=50),   # still partly open
+             _deal(0, 0, 2, 0.0, 0.0, 5, profit=15000, commission=0)]       # deposit
+    got = lf.closed_trades(deals, offset=7200)
+    assert got == [{"ticket": 1, "symbol": "XAUUSD", "type": "BUY", "volume": 0.2, "time_open": 10, "time_close": 30,
+                    "price_open": 100.0, "price_close": 115.0, "profit": 300.0, "commission": -3.0, "swap": 0.0, "net": 297.0}]
+
+
+def _snap(login=111, **over):
+    return {"login": login, "server": "Test-Server", "firm": "FundedNext", "time": 1.0, "equity": 15010.0, "balance": 15000.0,
+            "positions": [], "history": [], "alerts": [], "meters": [], **over}
+
+
+def test_live_endpoint_auth_store_and_read(site):
+    port, _ = site
+    ca._LIVE.clear()
+    body = gzip.compress(json.dumps(_snap()).encode())
+    assert _call(port, "GET", "/api/live")[0] == 401
+    assert _call(port, "POST", "/api/live", body, {**BASIC, "Content-Encoding": "gzip"})[0] == 401
+    assert _call(port, "POST", "/api/live", body, BEARER)[0] == 200
+    for bad in ([], _snap(login="<x>"), _snap(equity="1"), _snap(positions=[1]), _snap(history=[{}] * 301)):
+        assert _call(port, "POST", "/api/live", gzip.compress(json.dumps(bad).encode()), BEARER)[0] == 400, bad
+    got = _get(port, "/api/live")[1]["accounts"]
+    assert len(got) == 1 and got[0]["login"] == 111 and got[0]["age_s"] < 30
+    for i in range(10):
+        ca.store_live(_snap(1000 + i))
+    assert len(ca._LIVE) == ca.MAX_ACCOUNTS
+    ca._LIVE.clear()
+
+
+def test_live_feed_saves_and_publishes(site, tmp_path_factory, monkeypatch):
+    from tools import live_feed as lf
+    port, _ = site
+    ca._LIVE.clear()
+    monkeypatch.setenv("DASHBOARD_URL", f"http://127.0.0.1:{port}")
+    d = tmp_path_factory.mktemp("live")
+    quiet = lf.LiveFeed("ftmo", False, live_dir=d, start=False)
+    quiet.offer(_snap(222)); quiet.step()
+    assert json.loads((d / "ftmo.json").read_text())["login"] == 222 and not ca._LIVE          # saved, not sent
+    feed = lf.LiveFeed("fundednext", True, live_dir=d, start=False)
+    feed.offer(_snap(333)); feed.step()
+    assert feed.note == "web ✓" and "333" in ca._LIVE
+    ca._LIVE.clear()
+
+
+def test_bars_endpoint_auth_validation_and_read(site):
+    port, _ = site
+    ca._BARS.clear()
+    good = {"login": 111, "symbols": {"XAUUSD": {"H1": [[1, 2.0, 3.0, 1.0, 2.5]]}}}
+    pack = lambda o: gzip.compress(json.dumps(o).encode())
+    assert _call(port, "GET", "/api/bars")[0] == 401
+    assert _call(port, "POST", "/api/bars", pack(good), {**BASIC, "Content-Encoding": "gzip"})[0] == 401
+    assert _call(port, "POST", "/api/bars", pack(good), BEARER)[0] == 200
+    row = [1, 2, 3, 1, 2]
+    for bad in ([], {"login": "<x>", "symbols": {}}, {"login": 1, "symbols": []}, {"login": 1, "symbols": {"<img>": {}}},
+                {"login": 1, "symbols": {"A": {"H2": []}}}, {"login": 1, "symbols": {"A": {"H1": [row] * 401}}},
+                {"login": 1, "symbols": {"A": {"H1": [[1, 2, 3, 1]]}}}, {"login": 1, "symbols": {"A": {"H1": [[1, "2", 3, 1, 2]]}}},
+                {"login": 1, "symbols": {"A": {"H1": [[1, float("nan"), 3, 1, 2]]}}},
+                {"login": 1, "symbols": {f"S{i}": {} for i in range(9)}}):
+        assert _call(port, "POST", "/api/bars", pack(bad), BEARER)[0] == 400, bad
+    assert _get(port, "/api/bars")[1]["accounts"]["111"]["symbols"] == good["symbols"]
+    ca._BARS.clear()
+
+
+def test_widget_bars_are_read_only_and_published(site, tmp_path_factory, monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+    sys.path.insert(0, str(ca.HERE.parent / "tools"))
+    w = pytest.importorskip("mt5_widget")
+    calls = []
+
+    class Fake:
+        def __getattr__(self, name):                       # anything but the candle read fails the test
+            if name.startswith("TIMEFRAME_"):
+                return name
+            if name == "copy_rates_from_pos":
+                def read(symbol, tf, start, count):
+                    calls.append((symbol, tf, start, count))
+                    return [{"time": 7200, "open": 1, "high": 2, "low": 0, "close": 1}] if symbol != "NOPE" else None
+                return read
+            raise AttributeError(name)
+
+    monkeypatch.setitem(sys.modules, "MetaTrader5", Fake())
+    src = w.LocalMT5()
+    src.offset = 3600
+    got = src._bars(["NOPE"] + [f"S{i}" for i in range(9)])
+    assert list(got) == [f"S{i}" for i in range(6)] and got["S0"]["H1"] == [[3600, 1.0, 2.0, 0.0, 1.0]]
+    assert set(got["S0"]) == set(w.live_feed.TIMEFRAMES) and all(c[2:] == (0, 300) for c in calls)
+    assert w.LocalMT5().want_bars is False                  # nothing extra is read unless the widget publishes
+
+    port, _ = site
+    ca._LIVE.clear(); ca._BARS.clear()
+    monkeypatch.setenv("DASHBOARD_URL", f"http://127.0.0.1:{port}")
+    feed = w.live_feed.LiveFeed("fn", True, live_dir=tmp_path_factory.mktemp("bars"), start=False)
+    feed.offer(_snap(555)); feed.offer_bars(555, got); feed.step()
+    assert feed.note == "web ✓" and list(ca.bars()["accounts"]) == ["555"]
+    ca._LIVE.clear(); ca._BARS.clear()
+
+
+def test_dashboard_mcp_payout_and_trade_plan(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    import time
+    from mcp_server import dashboard_mcp as dm
+    monkeypatch.setattr(dm, "LIVE_DIR", tmp_path)
+    monkeypatch.setattr(dm, "SRC", tmp_path)
+    spec = {"tick_size": 0.01, "tick_value": 1.0, "vol_step": 0.01, "vol_min": 0.01}
+    fn = _snap(111, time=time.time(), balance=16000.0, initial=15000.0, specs={"XAUUSD": spec},
+               meters=[{"fraction": 0.2, "text": "Daily loss  150 / 750", "kind": "bad"}])
+    (tmp_path / "fn.json").write_text(json.dumps(fn))
+    got = dm.payout_estimate()
+    assert (got["your_share"], got["processing_fee"], got["withdrawal_fee"], got["you_receive"]) == (800.0, 28.0, 10.0, 762.0)
+    assert got["blockers"] == [] and dm.payout_estimate(news_profit=500)["profit_counted"] == 700.0
+    plan = dm.trade_plan("XAUUSD", "buy", 4000, 3995, 4010, risk_pct=0.5)
+    assert (plan["lots"], plan["loss_at_stop"], plan["profit_at_target"], plan["daily_room_left"]) == (0.15, 75.0, 150.0, 600.0)
+    assert "error" in dm.trade_plan("XAUUSD", "buy", 4000, 4005) and "error" in dm.trade_plan("NOPE", "buy", 1, 0.5)
+    (tmp_path / "ftmo.json").write_text(json.dumps(_snap(222, firm="FTMO 2-Step challenge · Swing", time=time.time(), balance=101000.0,
+                                                         initial=100000.0, positions=[{"ticket": 1}])))
+    assert "error" in dm.payout_estimate()                                    # two accounts: the login is needed
+    ftmo = dm.payout_estimate("222")
+    assert ftmo["you_receive"] == 800.0 and len(ftmo["blockers"]) == 2
+
+
+def test_upload_carries_payouts(site):
+    port, _ = site
+    assert _post_upload(port, {**_upload(), "money": {"history": [{"amount": 5}]}}) == 200
+    assert _get(port, "/api/journal")[1]["money"]["history"] == [{"amount": 5}]
+    assert _post_upload(port, {**_upload(), "money": []}) == 400
+
+
+def test_dashboard_mcp_reads_local_files_only(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    from mcp_server import dashboard_mcp as dm
+    src = open(dm.__file__, encoding="utf-8").read()
+    for bad in ("order_send", "MetaTrader5", "write_text", "subprocess", "urllib", "eval(", "exec("):
+        assert bad not in src, bad
+    monkeypatch.setattr(dm, "LIVE_DIR", tmp_path)
+    monkeypatch.setattr(dm, "SRC", tmp_path)
+    assert "error" in dm.live_accounts() and "error" in dm.payouts()
+    (tmp_path / "fn.json").write_text(json.dumps(_snap(history=[{"ticket": 1}])))
+    (tmp_path / "final.json").write_text(json.dumps([{"acct": "A", "net": 10.0, "c": "1", "aid": 5}, {"acct": "A", "net": -5.0, "c": "2"}]))
+    assert dm.live_accounts()["accounts"][0]["login"] == 111
+    assert dm.live_closed_trades()["accounts"][0]["trades"] == [{"ticket": 1}]
+    assert dm.journal_summary()["all"] == {"trades": 2, "net_usd": 5.0, "win_rate_pct": 50.0, "profit_factor": 2.0}
+    assert "aid" not in dm.journal_trades()["trades"][1]
+
+
+def test_widget_reads_live_account_with_read_only_calls(monkeypatch):
+    import sys
+    import time
+    from types import SimpleNamespace as NS
+    sys.path.insert(0, str(ca.HERE.parent / "tools"))
+    w = pytest.importorskip("mt5_widget")
+    used = set()
+    now = time.time()
+    pos = NS(ticket=9, symbol="XAUUSD", type=0, volume=0.1, price_open=100.0, price_current=101.0, sl=99.0, tp=103.0,
+             profit=10.0, swap=-0.5, time=now - 60)
+
+    class Fake:
+        def __getattr__(self, name):                       # only read calls exist; anything else fails the test
+            if name.startswith("__"):
+                raise AttributeError(name)
+            replies = {"initialize": lambda *a, **k: True,
+                       "account_info": lambda: NS(login=5, server="FTMO-x", currency="USD", equity=1010.0, balance=1000.0, margin=5.0),
+                       "positions_get": lambda: [pos], "orders_total": lambda: 0,
+                       "history_deals_get": lambda a, b: [_deal(1, 0, 0, 0.1, 100.0, now - 90), _deal(1, 1, 1, 0.1, 105.0, now - 30, profit=50)],
+                       "symbol_info_tick": lambda s: None, "order_calc_profit": lambda *a: -10.0,
+                       "symbol_info": lambda s: NS(digits=2, trade_tick_size=0.01, trade_tick_value=1.0, trade_contract_size=100,
+                                                   volume_min=0.01, volume_step=0.01, bid=101.0, ask=101.2) if s == "XAUUSD" else None}
+            used.add(name)
+            return replies[name]
+
+    monkeypatch.setitem(sys.modules, "MetaTrader5", Fake())
+    src = w.LocalMT5()
+    monkeypatch.setattr(src, "terminal_running", lambda: True)
+    src._proc_t = 0
+    d = src.read()
+    assert d["status"] == "live" and d["history"][0]["net"] == 48.0 and d["specs"]["XAUUSD"]["tick_value"] == 1.0
+    assert d["positions"][0]["swap"] == -0.5 and d["positions"][0]["pnl_at_sl"] == -10.0
+    snap = w.live_feed.snapshot(d, "FTMO", [("red", "x")], {"daily": (0.1, "Daily", "bad")})
+    assert json.dumps(snap) and snap["meters"][0]["text"] == "Daily" and "best_day" not in snap
+    assert used <= {"initialize", "account_info", "positions_get", "orders_total", "history_deals_get",
+                    "symbol_info_tick", "order_calc_profit", "symbol_info"}
+
+
+def test_hidden_feed_uses_the_read_only_reader_and_saves_locally(tmp_path):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import live_feed
+    import mt5_feed
+    import mt5_widget
+
+    feed = live_feed.LiveFeed("t", publish=False, live_dir=tmp_path, start=False)
+    cfg = {"firm": "auto", "fundednext": dict(mt5_widget.FN_DEFAULT), "ftmo": dict(mt5_widget.FTMO_DEFAULT)}
+    assert mt5_feed.step(mt5_widget.Demo(), feed, cfg, []).startswith("reading account")
+    feed.step()
+    assert json.loads((tmp_path / "t.json").read_text())["positions"]
+
+    class NoTerminal:
+        def read(self, clock_for=None):
+            return {"status": "nomt5"}
+
+    assert mt5_feed.step(NoTerminal(), feed, cfg, []) == "waiting for MT5"
+    stop = tmp_path / "stop"
+    assert not mt5_feed.stop_asked(0, stop)
+    stop.write_text("x")
+    assert mt5_feed.stop_asked(0, stop) and not mt5_feed.stop_asked(stop.stat().st_mtime + 1, stop)
+    source = (Path(__file__).resolve().parents[1] / "tools" / "mt5_feed.py").read_text(encoding="utf-8")
+    assert not any(x in source for x in ("order_send", ".login(", "symbol_select", "import MetaTrader5"))

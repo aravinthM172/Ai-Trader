@@ -1,53 +1,60 @@
 """
-Cloud dashboard server (runs on the Oracle Cloud VM).  Python stdlib only.
+Cloud trading journal (runs on the Oracle Cloud VM).  Python stdlib only.
 
-  POST /api/push    snapshot from the trading PC      (Authorization: Bearer DASHBOARD_PUSH_TOKEN)
-  GET  /            the dashboard page                 (HTTP Basic auth: DASHBOARD_USER / DASHBOARD_PASSWORD)
-  GET  /api/state   latest snapshot + equity history   (Basic auth)
-  POST /api/tick    live bid/ask every few seconds       (Bearer token)
-  GET  /api/tick    latest live prices                  (Basic auth)
-  POST /api/command start / pause / emergency stop / switch MT5 account / Bot 2 start, pause, stop from the page (Basic auth)
-  GET  /api/command status of the latest command        (Basic auth)
-  GET  /api/command/next  pending command for the PC    (Bearer token)
-  POST /api/command/ack   PC reports the result          (Bearer token)
-  POST /api/airdrops  airdrop agent report from the laptop (Bearer token)
-  GET  /api/airdrops  latest airdrop report              (Basic auth)
-  GET  /crypto        crypto airdrop page                 (Basic auth)
-  GET  /healthz     liveness                            (no auth, no data)
+  GET  /  and /index.html  redirect to /journal             (HTTP Basic auth: DASHBOARD_USER / DASHBOARD_PASSWORD)
+  GET  /journal            the journal page                  (Basic auth)
+  GET  /api/journal        trades and charts                 (Basic auth)
+  POST /api/journal        upload from the PC, tools/push_journal.py  (Authorization: Bearer DASHBOARD_PUSH_TOKEN)
+  GET  /api/journal/notes  all notes                         (Basic auth)
+  POST /api/journal/notes  save one trade's notes            (Basic auth, JSON, same site only)
+  POST /api/live           live account from the desktop widget (Bearer token; kept in memory only)
+  POST /api/bars           price candles from the desktop widget (Bearer token; kept in memory only)
+  GET  /api/bars           price candles for the charts      (Basic auth)
+  GET  /api/live           live accounts                     (Basic auth)
+  GET  /healthz            liveness                          (no auth, no data)
 
-Binds 127.0.0.1:8080 by default; Caddy in front provides HTTPS (deploy/dashboard_setup.sh).
-It only stores snapshots and queues commands for the PC to fetch -- it cannot connect to the PC.
-An account-switch password is kept in memory only until the PC fetches it, and is never sent back to the page.
+The bot dashboard, bot commands and the airdrop page are no longer served: this server cannot control anything.
+
+Binds 127.0.0.1:8080 by default; Caddy in front provides HTTPS (deploy/dashboard_setup_docker.sh).
 
     DASHBOARD_PUSH_TOKEN=... DASHBOARD_USER=... DASHBOARD_PASSWORD=... python -m dashboard.cloud_app
 """
 from __future__ import annotations
 
 import base64
-import gzip
 import hmac
 import json
+import math
 import os
+import re
+import threading
 import time
+import zlib
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 DATA = Path(os.getenv("DASHBOARD_DATA_DIR", HERE.parent / "data" / "dashboard"))
-LATEST = DATA / "latest.json"
-HISTORY = DATA / "equity_history.json"
-MAX_BODY = 8 * 1024 * 1024
-_TICK: dict = {}                                  # latest live prices (memory only)
-_CMD: dict = {}                                   # latest bot command from the dashboard (memory only)
-CMD_TTL = 120                                     # seconds a command waits for the PC before expiring
-ACTIONS = ("start", "stop", "pause", "switch_account", "settings",
-           "bot1_start", "bot1_pause", "bot1_stop", "bot2_start", "bot2_pause", "bot2_stop")
-BOT2_WORDS = {"bot2_start": "START", "bot2_pause": "PAUSE", "bot2_stop": "STOP",      # Bot 2 only (execution/swing_bot.py)
-              "bot1_start": "START", "bot1_pause": "PAUSE", "bot1_stop": "STOP"}      # Bot 1 only (execution/live_multi.py)
-ACCOUNT_SIZES = ("6000", "15000", "25000", "50000", "100000", "200000")   # FundedNext Stellar 2-Step sizes (as dashboard/account_switch)
-SECRET_FIELDS = ("password",)                     # never returned to the page, wiped once the PC has it
-MAX_POINTS = 50_000
+MAX_BODY = 8 * 1024 * 1024                        # upload as sent (gzip)
+MAX_UNPACKED = 16 * 1024 * 1024                   # upload after unzipping (the container has 128 MB)
+MAX_NOTE_BODY = 128 * 1024
+MAX_NOTE_FIELD = 4000                             # characters
+NOTE_FIELDS = ("setup", "plan", "why", "mistake", "lesson")
+TEXT_KEYS = ("a", "y", "s", "o", "c")             # account, symbol, side, opened, closed
+NUMBER_KEYS = ("e", "x", "g", "k", "w", "net")    # entry, exit, gross, commission, swap, net
+OPTIONAL_KEYS = ("l", "sl", "tp", "i")            # lots, stop, target, chart file name
+IMAGE_NAME = re.compile(r"[\w.-]{1,80}")
+IMAGE_URI = re.compile(r"data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}")
+_LOCK = threading.Lock()                          # guards journal.json and journal_notes.json writes
+_LIVE: dict = {}                                  # login -> newest live snapshot (memory only)
+MAX_LIVE_BODY, MAX_LIVE_UNPACKED, MAX_ACCOUNTS = 512 * 1024, 2 * 1024 * 1024, 6
+_BARS: dict = {}                                  # login -> newest price candles (memory only)
+MAX_BARS_BODY, MAX_BARS_UNPACKED = 1024 * 1024, 4 * 1024 * 1024
+MAX_BAR_SYMBOLS, MAX_BARS = 8, 400
+TIMEFRAMES = {"M1", "M5", "M15", "H1", "H4", "D1"}
+MAX_MONEY = 100_000                               # bytes of payout data inside an upload
 
 
 def _cfg():
@@ -70,97 +77,203 @@ def basic_ok(header: str | None, user: str, password: str) -> bool:
     return hmac.compare_digest(u.encode(), user.encode()) & hmac.compare_digest(p.encode(), password.encode())
 
 
-def store(snapshot: dict, *, data_dir: Path = DATA) -> None:
-    data_dir.mkdir(parents=True, exist_ok=True)
-    snapshot["received_utc"] = datetime.now(timezone.utc).isoformat()
-    tmp = data_dir / "latest.tmp"
-    tmp.write_text(json.dumps(snapshot), encoding="utf-8")
-    tmp.replace(data_dir / "latest.json")
-    acct = ((snapshot.get("market") or {}).get("account") or {})
-    if acct.get("equity") is not None:
-        hist_p = data_dir / "equity_history.json"
+def same_site(headers) -> bool:
+    """True unless a browser says the request comes from another website.  The JSON content type forces other
+    sites into a CORS preflight (which this server never approves); Origin / Sec-Fetch-Site are checked as well."""
+    if (headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+        return False
+    if headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+        return False
+    origin = headers.get("Origin")
+    return origin is None or urlsplit(origin).netloc.lower() == (headers.get("Host") or "").lower()
+
+
+def _write_json(path: Path, obj) -> None:
+    """Atomic write: the old file stays whole until the new one is completely on disk."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _read_json(path: Path, default):
+    """The file's content, `default` if there is no file yet.  A file that cannot be read raises."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return default
+    obj = json.loads(text)
+    if not isinstance(obj, dict):
+        raise ValueError(f"{path.name} is not a JSON object")
+    return obj
+
+
+def _is_number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def clean_journal(body) -> tuple[dict, str]:
+    """Validate an upload -> (journal, error).  Only known trade fields are kept (never account ids)."""
+    if not isinstance(body, dict):
+        return {}, "upload must be an object"
+    trades, images, about = body.get("trades"), body.get("images", {}), body.get("about", {})
+    if not isinstance(trades, list) or not trades:
+        return {}, "trades must be a non-empty list"
+    if not isinstance(images, dict) or not isinstance(about, dict):
+        return {}, "images and about must be objects"
+    for name, uri in images.items():
+        if not IMAGE_NAME.fullmatch(name) or not isinstance(uri, str) or not IMAGE_URI.fullmatch(uri):
+            return {}, "images must be named JPEG data URIs"
+    out, seen = [], set()
+    for t in trades:
+        if not isinstance(t, dict) or type(t.get("id")) is not int or t["id"] in seen:
+            return {}, "every trade needs its own whole-number ticket"
+        seen.add(t["id"])
+        if not all(isinstance(t.get(k), str) and len(t[k]) <= 60 for k in TEXT_KEYS):
+            return {}, f"trade {t['id']}: bad text field"
+        if not all(_is_number(t.get(k)) for k in NUMBER_KEYS):
+            return {}, f"trade {t['id']}: bad number field"
+        if not all(t.get(k) is None or _is_number(t[k]) or (isinstance(t[k], str) and len(t[k]) <= 80)
+                   for k in OPTIONAL_KEYS + ("n",)):
+            return {}, f"trade {t['id']}: bad optional field"
+        if t.get("i") and t["i"] not in images:
+            return {}, f"trade {t['id']}: its chart is missing from the upload"
+        out.append({k: t.get(k) for k in ("id", "n") + TEXT_KEYS + NUMBER_KEYS + OPTIONAL_KEYS})
+    points = about.get("points", [])
+    if not isinstance(points, list) or len(points) > 30 or not all(isinstance(p, str) and len(p) <= 500 for p in points):
+        return {}, "about.points must be a short list of text lines"
+    money = body.get("money", {})
+    if not isinstance(money, dict) or len(json.dumps(money)) > MAX_MONEY:
+        return {}, "money must be a small object"
+    return {"trades": out, "images": images, "money": money,
+            "about": {"checked": str(about.get("checked", ""))[:100], "points": points}}, ""
+
+
+def store_journal(journal: dict, *, data_dir: Path = DATA) -> None:
+    """Replace the trades and charts.  Notes live in their own file and are never touched here."""
+    journal = {**journal, "uploaded_utc": datetime.now(timezone.utc).isoformat()}
+    with _LOCK:
+        _write_json(data_dir / "journal.json", journal)
+
+
+def journal(*, data_dir: Path = DATA) -> dict:
+    return _read_json(data_dir / "journal.json",
+                      {"trades": [], "images": {}, "about": {},
+                       "error": "No trades uploaded yet. Run tools/push_journal.py on the PC."})
+
+
+def notes(*, data_dir: Path = DATA) -> dict:
+    return _read_json(data_dir / "journal_notes.json", {})
+
+
+def save_note(body, *, data_dir: Path = DATA) -> tuple[int, dict]:
+    """Merge the given fields into one trade's notes -> (HTTP status, reply)."""
+    if not isinstance(body, dict) or set(body) != {"ticket", "fields"}:
+        return 400, {"error": "send ticket and fields"}
+    ticket, fields = body["ticket"], body["fields"]
+    if type(ticket) is not int:
+        return 400, {"error": "ticket must be a whole number"}
+    if not isinstance(fields, dict) or not fields or not set(fields) <= set(NOTE_FIELDS):
+        return 400, {"error": "allowed fields: " + ", ".join(NOTE_FIELDS)}
+    if not all(isinstance(v, str) and len(v) <= MAX_NOTE_FIELD for v in fields.values()):
+        return 400, {"error": f"each note must be text of at most {MAX_NOTE_FIELD} characters"}
+    try:
+        "".join(fields.values()).encode("utf-8")
+    except UnicodeEncodeError:
+        return 400, {"error": "notes contain a broken character"}
+    with _LOCK:
         try:
-            hist = json.loads(hist_p.read_text(encoding="utf-8"))
+            trades = journal(data_dir=data_dir)["trades"]
+            known = any(t["id"] == ticket for t in trades)
         except Exception:
-            hist = []
-        if not hist or hist[-1].get("login") != acct.get("login") or int(time.time()) - hist[-1]["time"] >= 55:
-            hist.append({"time": int(time.time()), "equity": acct["equity"], "balance": acct.get("balance"),
-                         "login": acct.get("login")})
-        hist_p.write_text(json.dumps(hist[-MAX_POINTS:]), encoding="utf-8")
+            return 500, {"error": "the trades file on the server cannot be read"}
+        if not known:
+            return 404, {"error": "no trade with that ticket"}
+        try:
+            all_notes = notes(data_dir=data_dir)
+            note = {**all_notes.get(str(ticket), {}), **fields}
+        except Exception:
+            return 500, {"error": "the notes file on the server cannot be read; nothing was changed"}
+        all_notes[str(ticket)] = note
+        try:
+            _write_json(data_dir / "journal_notes.json", all_notes)
+        except OSError:
+            return 500, {"error": "the server could not write the notes file"}
+    return 200, {"ok": True, "ticket": ticket, "note": note}
 
 
-def store_airdrops(report: dict, *, data_dir: Path = DATA) -> None:
-    data_dir.mkdir(parents=True, exist_ok=True)
-    report["received_utc"] = datetime.now(timezone.utc).isoformat()
-    tmp = data_dir / "airdrops.tmp"
-    tmp.write_text(json.dumps(report), encoding="utf-8")
-    tmp.replace(data_dir / "airdrops.json")
+def store_live(body) -> str:
+    """Keep the newest snapshot of one account -> error text, or "" when stored."""
+    if not isinstance(body, dict):
+        return "snapshot must be an object"
+    login = str(body.get("login", ""))
+    if not re.fullmatch(r"[\w-]{1,20}", login):
+        return "bad login"
+    if not all(_is_number(body.get(k)) for k in ("equity", "balance")):
+        return "equity and balance must be numbers"
+    for key, cap in (("positions", 200), ("history", 300), ("alerts", 60), ("meters", 6)):
+        v = body.get(key, [])
+        if not isinstance(v, list) or len(v) > cap:
+            return f"bad {key}"
+        if key != "alerts" and not all(isinstance(x, dict) for x in v):
+            return f"bad {key}"
+    if not isinstance(body.get("specs", {}), dict):
+        return "bad specs"
+    with _LOCK:
+        if login not in _LIVE and len(_LIVE) >= MAX_ACCOUNTS:
+            del _LIVE[min(_LIVE, key=lambda k: _LIVE[k]["received"])]
+        _LIVE[login] = {**body, "received": time.time()}
+    return ""
 
 
-def airdrops(*, data_dir: Path = DATA) -> dict:
-    try:
-        return json.loads((data_dir / "airdrops.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {"error": "no airdrop report yet -- run airdrop_agent.py on the laptop"}
+def live() -> dict:
+    with _LOCK:
+        return {"accounts": [{**a, "age_s": round(time.time() - a["received"], 1)}
+                             for _, a in sorted(_LIVE.items(), key=lambda kv: str(kv[1].get("firm", "")))]}
 
 
-def state(*, data_dir: Path = DATA) -> dict:
-    try:
-        latest = json.loads((data_dir / "latest.json").read_text(encoding="utf-8"))
-    except Exception:
-        latest = {"error": "no snapshot received yet -- start dashboard.publisher on the trading PC"}
-    try:
-        hist = json.loads((data_dir / "equity_history.json").read_text(encoding="utf-8"))
-    except Exception:
-        hist = []
-    login = ((latest.get("market") or {}).get("account") or {}).get("login")
-    latest["equity_history"] = [h for h in hist if h.get("login") == login] if login else hist
-    return latest
+def store_bars(body) -> str:
+    """Keep the newest candles of one account -> error text, or "" when stored."""
+    if not isinstance(body, dict) or not re.fullmatch(r"[\w-]{1,20}", str(body.get("login", ""))):
+        return "bad login"
+    symbols = body.get("symbols")
+    if not isinstance(symbols, dict) or len(symbols) > MAX_BAR_SYMBOLS:
+        return "bad symbols"
+    for name, frames in symbols.items():
+        if not re.fullmatch(r"[A-Za-z0-9._#+-]{1,24}", name) or not isinstance(frames, dict) or not set(frames) <= TIMEFRAMES:
+            return "bad symbols"
+        for rows in frames.values():
+            if not isinstance(rows, list) or len(rows) > MAX_BARS or not all(
+                    isinstance(r, list) and len(r) == 5 and all(type(v) in (int, float) and math.isfinite(v) for v in r)
+                    for r in rows):
+                return "bad bars"
+    login = str(body["login"])
+    with _LOCK:
+        if login not in _BARS and len(_BARS) >= MAX_ACCOUNTS:
+            del _BARS[min(_BARS, key=lambda k: _BARS[k]["received"])]
+        _BARS[login] = {"symbols": symbols, "received": time.time()}
+    return ""
 
 
-def new_command(body: dict) -> tuple[dict, str]:
-    """Validate a command from the page -> (command, error)."""
-    action, kind = body.get("action"), body.get("account_type")
-    confirm = ("SWITCH REAL" if kind == "real" else "SWITCH") if action == "switch_account" \
-        else "APPLY" if action == "settings" else BOT2_WORDS.get(action) or str(action).upper()
-    if action not in ACTIONS or body.get("confirm") != confirm:
-        return {}, (f"action must be one of {'/'.join(ACTIONS)}, confirmed with "
-                    f"{confirm if action in ACTIONS else 'its word'}")
-    cmd = {"id": f"{int(time.time() * 1000)}", "action": action, "force": bool(body.get("force")),
-           "created": time.time(), "status": "pending", "message": "waiting for the trading PC"}
-    if action == "switch_account":
-        login, server, password = str(body.get("login", "")).strip(), str(body.get("server", "")).strip(), body.get("password")
-        if not login.isdigit() or not 3 <= len(login) <= 15:
-            return {}, "login must be the MT5 account number (digits only)"
-        if not server or len(server) > 100:
-            return {}, "server is required, exactly as MT5 shows it"
-        if not isinstance(password, str) or not password or len(password) > 100:
-            return {}, "password is required"
-        if kind not in ("demo", "real"):
-            return {}, "choose the account type: demo or real"
-        size, phase = str(body.get("account_size", "")), str(body.get("phase", ""))
-        if size not in ACCOUNT_SIZES:
-            return {}, "choose the account size: " + ", ".join(f"${int(s):,}" for s in ACCOUNT_SIZES)
-        if phase not in ("1", "2"):
-            return {}, "choose the challenge phase: 1 or 2"
-        cmd.update(login=login, server=server, password=password, account_type=kind, account_size=int(size),
-                   phase=phase, close_first=bool(body.get("close_first")))
-    if action == "settings":                     # full validation happens on the trading PC (strategy/bot_settings.py)
-        settings = body.get("settings")
-        if not isinstance(settings, dict) or not isinstance(settings.get("markets"), dict) \
-                or len(json.dumps(settings)) > 10_000:
-            return {}, "settings must be an object with a markets table"
-        cmd.update(settings=settings)
-    return cmd, ""
+def bars() -> dict:
+    with _LOCK:
+        return {"accounts": dict(_BARS)}
 
 
-def public_cmd() -> dict:
-    """The latest command as the page may see it (no secrets)."""
-    return {k: v for k, v in _CMD.items() if k not in SECRET_FIELDS}
+def unzip(raw: bytes, limit: int = MAX_UNPACKED) -> bytes:
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = d.decompress(raw, limit + 1)
+    if len(out) > limit or not d.eof:
+        raise ValueError("too large or incomplete")
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "dash/1"
+    server_version = "dash/2"
+    timeout = 60
 
     def log_message(self, *_):                    # keep secrets / noise out of stdout
         pass
@@ -171,11 +284,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+    def _json(self, code: int, obj: dict):
+        self._send(code, json.dumps(obj).encode())
 
     def _auth(self) -> bool:
         _, user, pw = _cfg()
@@ -185,93 +302,96 @@ class Handler(BaseHTTPRequestHandler):
         self._send(401, b'{"error":"auth"}', extra={"WWW-Authenticate": 'Basic realm="trader", charset="UTF-8"'})
         return False
 
+    def _drain(self, limit: int = MAX_BODY) -> None:
+        """Throw the body of a refused request away, so the client gets the answer instead of a dropped connection."""
+        try:
+            left = min(int(self.headers.get("Content-Length") or 0), limit)
+        except ValueError:
+            return
+        while left > 0:
+            chunk = self.rfile.read(min(left, 65536))
+            if not chunk:
+                return
+            left -= len(chunk)
+
+    def _body(self, limit: int) -> bytes | None:
+        """The request body, or None after answering 413."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n <= 0 or n > limit:
+            self._json(413, {"error": "size"})
+            return None
+        return self.rfile.read(n)
+
     def do_GET(self):
         if self.path == "/healthz":
             return self._send(200, b'{"ok":true}')
-        if self.path == "/api/command/next":
-            token, _, _ = _cfg()
-            if not bearer_ok(self.headers.get("Authorization"), token):
-                time.sleep(0.5)
-                return self._send(401, b'{"error":"auth"}')
-            pending = _CMD.get("status") == "pending" and time.time() - _CMD.get("created", 0) <= CMD_TTL
-            if _CMD.get("status") == "pending" and not pending:
-                _CMD.update(status="expired", message="PC did not pick it up within 2 minutes (is the publisher running?)")
-                for k in SECRET_FIELDS:
-                    _CMD.pop(k, None)
-            if not pending:
-                return self._send(200, b"{}")
-            out = dict(_CMD)
-            for k in SECRET_FIELDS:
-                _CMD.pop(k, None)
-            _CMD.update(status="running", message="the trading PC is working on it")
-            return self._send(200, json.dumps(out).encode())
         if not self._auth():
             return
-        if self.path in ("/", "/index.html"):
-            return self._send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
-        if self.path in ("/crypto", "/crypto.html"):
-            return self._send(200, (HERE / "crypto.html").read_bytes(), "text/html; charset=utf-8")
-        if self.path.startswith("/api/airdrops"):
-            return self._send(200, json.dumps(airdrops()).encode())
-        if self.path == "/api/command":
-            return self._send(200, json.dumps(public_cmd()).encode())
-        if self.path.startswith("/api/tick"):
-            return self._send(200, json.dumps(_TICK or {"symbols": {}}).encode())
-        if self.path.startswith("/api/state"):
-            return self._send(200, json.dumps(state(), default=str).encode())
-        self._send(404, b'{"error":"not found"}')
+        path = urlsplit(self.path).path
+        if path in ("/", "/index.html"):
+            return self._send(302, b"", "text/plain", {"Location": "/journal"})
+        if path == "/journal":
+            return self._send(200, (HERE / "journal.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/api/live":
+            return self._json(200, live())
+        if path == "/api/bars":
+            return self._json(200, bars())
+        if path in ("/api/journal", "/api/journal/notes"):
+            try:
+                return self._json(200, journal(data_dir=DATA) if path == "/api/journal" else notes(data_dir=DATA))
+            except Exception:
+                return self._json(500, {"error": "a journal file on the server cannot be read"})
+        self._json(404, {"error": "not found"})
 
     def do_POST(self):
-        if self.path == "/api/command":                       # from the logged-in page
-            if not self._auth():
+        if self.path == "/api/journal/notes":                 # from the logged-in page
+            _, user, pw = _cfg()
+            if not (basic_ok(self.headers.get("Authorization"), user, pw) and same_site(self.headers)):
+                self._drain(MAX_NOTE_BODY)
+                if not self._auth():
+                    return
+                return self._json(403, {"error": "only the journal page itself may save notes"})
+            raw = self._body(MAX_NOTE_BODY)
+            if raw is None:
                 return
             try:
-                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
+                body = json.loads(raw)
             except Exception:
-                return self._send(400, b'{"error":"bad json"}')
-            cmd, err = new_command(body)
-            if err:
-                return self._send(400, json.dumps({"error": err}).encode())
-            _CMD.clear()
-            _CMD.update(cmd)
-            return self._send(200, json.dumps(public_cmd()).encode())
-        if self.path == "/api/command/ack":                   # from the PC
-            token, _, _ = _cfg()
-            if not bearer_ok(self.headers.get("Authorization"), token):
-                time.sleep(0.5)
-                return self._send(401, b'{"error":"auth"}')
-            try:
-                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
-            except Exception:
-                return self._send(400, b'{"error":"bad json"}')
-            if body.get("id") == _CMD.get("id"):
-                _CMD.update(status=body.get("status", "done"), message=str(body.get("message", ""))[:500], done=time.time())
-            return self._send(200, b'{"ok":true}')
-        if self.path not in ("/api/push", "/api/tick", "/api/airdrops"):
-            return self._send(404, b'{"error":"not found"}')
-        token, _, _ = _cfg()
+                return self._json(400, {"error": "bad json"})
+            return self._json(*save_note(body, data_dir=DATA))
+        if self.path not in ("/api/journal", "/api/live", "/api/bars"):
+            self._drain(MAX_NOTE_BODY)
+            return self._json(404, {"error": "not found"})
+        token, _, _ = _cfg()                                  # upload from the PC
         if not bearer_ok(self.headers.get("Authorization"), token):
+            self._drain()
             time.sleep(0.5)
-            return self._send(401, b'{"error":"auth"}')
-        n = int(self.headers.get("Content-Length") or 0)
-        if n <= 0 or n > MAX_BODY:
-            return self._send(413, b'{"error":"size"}')
-        raw = self.rfile.read(n)
+            return self._json(401, {"error": "auth"})
+        small = {"/api/live": (MAX_LIVE_BODY, MAX_LIVE_UNPACKED, store_live),
+                 "/api/bars": (MAX_BARS_BODY, MAX_BARS_UNPACKED, store_bars)}.get(self.path)
+        size, unpacked, store = small or (MAX_BODY, MAX_UNPACKED, None)
+        raw = self._body(size)
+        if raw is None:
+            return
         try:
             if self.headers.get("Content-Encoding") == "gzip":
-                raw = gzip.decompress(raw)
-            data = json.loads(raw)
-            if self.path == "/api/tick":
-                data["received"] = time.time()
-                _TICK.clear()
-                _TICK.update(data)
-            elif self.path == "/api/airdrops":
-                store_airdrops(data)
-            else:
-                store(data)
+                raw = unzip(raw, unpacked)
+            if store:
+                err = store(json.loads(raw))
+                return self._json(400, {"error": err}) if err else self._json(200, {"ok": True})
+            data, err = clean_journal(json.loads(raw))
         except Exception:
-            return self._send(400, b'{"error":"bad snapshot"}')
-        self._send(200, b'{"ok":true}')
+            return self._json(400, {"error": "bad upload"})
+        if err:
+            return self._json(400, {"error": err})
+        try:
+            store_journal(data, data_dir=DATA)
+        except OSError:
+            return self._json(500, {"error": "the server could not write the trades file"})
+        self._json(200, {"ok": True, "trades": len(data["trades"]), "images": len(data["images"])})
 
 
 def main() -> int:
@@ -280,7 +400,7 @@ def main() -> int:
         print("set DASHBOARD_PUSH_TOKEN, DASHBOARD_USER and DASHBOARD_PASSWORD")
         return 1
     host, port = os.getenv("DASHBOARD_HOST", "127.0.0.1"), int(os.getenv("DASHBOARD_PORT", 8080))
-    print(f"dashboard on http://{host}:{port}  (put HTTPS in front -- deploy/dashboard_setup.sh)")
+    print(f"journal on http://{host}:{port}  (put HTTPS in front -- deploy/dashboard_setup_docker.sh)")
     ThreadingHTTPServer((host, port), Handler).serve_forever()
     return 0
 

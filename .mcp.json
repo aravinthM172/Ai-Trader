@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "gold-ai-trader": {
+    "trading-dashboard": {
       "command": "venv/Scripts/python.exe",
-      "args": ["-m", "mcp_server.trader_mcp"]
+      "args": ["-m", "mcp_server.dashboard_mcp"]
     }
   }
 }
