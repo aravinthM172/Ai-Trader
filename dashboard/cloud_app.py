@@ -7,7 +7,7 @@ Cloud trading journal (runs on the Oracle Cloud VM).  Python stdlib only.
   POST /api/journal        upload from the PC, tools/push_journal.py  (Authorization: Bearer DASHBOARD_PUSH_TOKEN)
   GET  /api/journal/notes  all notes                         (Basic auth)
   POST /api/journal/notes  save one trade's notes            (Basic auth, JSON, same site only)
-  POST /api/live           live account from the desktop widget (Bearer token; kept in memory only)
+  POST /api/live           live account from the PC (Bearer token; memory only; new closed trades go into the journal)
   POST /api/bars           price candles from the desktop widget (Bearer token; kept in memory only)
   GET  /api/bars           price candles for the charts      (Basic auth)
   GET  /api/live           live accounts                     (Basic auth)
@@ -30,7 +30,7 @@ import re
 import threading
 import time
 import zlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -55,6 +55,10 @@ MAX_BARS_BODY, MAX_BARS_UNPACKED = 1024 * 1024, 4 * 1024 * 1024
 MAX_BAR_SYMBOLS, MAX_BARS = 8, 400
 TIMEFRAMES = {"M1", "M5", "M15", "H1", "H4", "D1"}
 MAX_MONEY = 100_000                               # bytes of payout data inside an upload
+IST = timezone(timedelta(hours=5, minutes=30))    # journal times
+MAX_TRADES, MAX_SEEN = 20_000, 500
+_STOPS: dict = {}                                 # open position ticket -> (stop, target) last seen
+_RECORDED: dict = {}                              # journal path -> (mtime, tickets in it)
 
 
 def _cfg():
@@ -153,10 +157,96 @@ def clean_journal(body) -> tuple[dict, str]:
 
 
 def store_journal(journal: dict, *, data_dir: Path = DATA) -> None:
-    """Replace the trades and charts.  Notes live in their own file and are never touched here."""
+    """Replace the trades and charts.  Trades the server recorded itself and the upload does not have are kept.
+    Notes live in their own file and are never touched here."""
     journal = {**journal, "uploaded_utc": datetime.now(timezone.utc).isoformat()}
     with _LOCK:
+        try:
+            old = _read_json(data_dir / "journal.json", {}).get("trades", [])
+        except Exception:
+            old = []                                  # a broken trades file is what an upload repairs
+        have = {t["id"] for t in journal["trades"]}
+        kept = [t for t in old if t.get("auto") and t["id"] not in have]
+        if kept:
+            top = max((t["n"] for t in journal["trades"] if _is_number(t.get("n"))), default=0)
+            journal["trades"] = journal["trades"] + [{**t, "n": top + i} for i, t in enumerate(kept, 1)]
         _write_json(data_dir / "journal.json", journal)
+
+
+def _closed_row(h) -> bool:
+    return (isinstance(h, dict) and type(h.get("ticket")) is int and h.get("type") in ("BUY", "SELL")
+            and isinstance(h.get("symbol"), str) and 0 < len(h["symbol"]) <= 24
+            and all(_is_number(h.get(k)) for k in ("volume", "time_open", "time_close", "price_open", "price_close", "profit", "commission", "swap", "net"))
+            and 0 < h["time_open"] <= h["time_close"] < 4e9)
+
+
+def _when(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, IST).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def record_trades(snapshot: dict, *, data_dir: Path = DATA) -> int:
+    """Add the closed trades of a live snapshot that the journal does not have yet -> how many were added.
+    Existing trades are never changed.  Demo and trial accounts are left out.  An unreadable file is left alone."""
+    with _LOCK:
+        for p in snapshot.get("positions", []):
+            if type(p.get("ticket")) is int:
+                _STOPS[p["ticket"]] = tuple(p[k] if _is_number(p.get(k)) and p[k] else None for k in ("sl", "tp"))
+        while len(_STOPS) > MAX_SEEN:
+            del _STOPS[next(iter(_STOPS))]
+    if re.search(r"demo|trial", f"{snapshot.get('server', '')} {snapshot.get('firm', '')}", re.I):
+        return 0
+    history = [h for h in snapshot.get("history", []) if _closed_row(h)]
+    path = data_dir / "journal.json"
+    try:
+        stamp = path.stat().st_mtime_ns
+    except OSError:
+        return 0                                      # nothing uploaded yet
+    known = _RECORDED.get(str(path))
+    if known and known[0] == stamp and all(h["ticket"] in known[1] for h in history):
+        return 0                                      # the usual case, every 3 seconds: nothing to do
+    with _LOCK:
+        try:
+            j = _read_json(path, None)
+            trades = j["trades"]
+            ids = {t["id"] for t in trades}
+        except Exception:
+            return 0
+        by_id = {t["id"]: t for t in trades}
+        both = [(by_id[h["ticket"]], h) for h in history if h["ticket"] in by_id]
+        offset, since = 0.0, 0.0
+        if both:                                      # an account already in the journal
+            names = [t["a"] for t, _ in both]
+            account = max(set(names), key=names.count)
+            since = min(h["time_close"] for _, h in both)
+            gaps = []
+            for t, h in sorted(both, key=lambda x: x[1]["time_close"])[-21:]:
+                try:                                  # the PC's broker-clock correction can be missing (weekend start)
+                    gaps.append(datetime.strptime(t["o"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST).timestamp() - h["time_open"])
+                except ValueError:
+                    pass
+            if gaps:
+                offset = round(sorted(gaps)[len(gaps) // 2] / 1800) * 1800
+        else:                                         # a new account: named by firm, size and the last 4 digits
+            firm = (str(snapshot.get("firm", "")).split() or ["Account"])[0][:20]
+            size = snapshot.get("initial")
+            account = f"{firm} {size / 1000:g}K" if _is_number(size) and size > 0 else firm
+            account += f" ·{str(snapshot.get('login', ''))[-4:]}"
+        new = sorted((h for h in history if h["ticket"] not in ids and h["time_close"] >= since), key=lambda h: h["time_close"])
+        new = new[:max(0, MAX_TRADES - len(trades))]
+        top = max((t["n"] for t in trades if _is_number(t.get("n"))), default=0)
+        for i, h in enumerate(new, 1):
+            sl, tp = _STOPS.get(h["ticket"], (None, None))
+            trades.append({"id": h["ticket"], "n": top + i, "a": account[:60], "y": h["symbol"], "s": "Buy" if h["type"] == "BUY" else "Sell",
+                           "o": _when(h["time_open"] + offset), "c": _when(h["time_close"] + offset), "e": h["price_open"], "x": h["price_close"],
+                           "g": h["profit"], "k": h["commission"], "w": h["swap"], "net": h["net"], "l": h["volume"], "sl": sl, "tp": tp,
+                           "i": None, "auto": True})
+        if new:
+            try:
+                _write_json(path, j)
+            except OSError:
+                return 0
+        _RECORDED[str(path)] = (path.stat().st_mtime_ns, ids | {h["ticket"] for h in history})
+    return len(new)
 
 
 def journal(*, data_dir: Path = DATA) -> dict:
@@ -380,7 +470,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Content-Encoding") == "gzip":
                 raw = unzip(raw, unpacked)
             if store:
-                err = store(json.loads(raw))
+                body = json.loads(raw)
+                err = store(body)
+                if not err and store is store_live:
+                    try:
+                        record_trades(body, data_dir=DATA)
+                    except Exception:
+                        pass                          # the live view must keep working whatever the journal does
                 return self._json(400, {"error": err}) if err else self._json(200, {"ok": True})
             data, err = clean_journal(json.loads(raw))
         except Exception:

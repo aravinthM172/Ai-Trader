@@ -6,7 +6,7 @@ Open it from phone or laptop at `/journal`. Password-protected, HTTPS. The serve
 |---|---|
 | Dashboard | Candle charts (7 layouts, 1m to D, EMA / RSI, your entries, SL and TP), watchlist, market pulse, open positions, stat cards with rule meters, open and closed trades of both accounts |
 | Journal | The uploaded trade history, calendar, charts and notes |
-| Payout | Statement: profit x share (80 %) - Rise fee (3.5 %) - withdrawal fee ($10), all editable; "ready to withdraw?" checks, wanted amount -> profit needed, method comparison, firm rules (checked 4 Dec 2026), history |
+| Payout | Statement: profit x share (80 %) - Rise fee (3.5 %) - withdrawal fee ($10), all editable; next payout date and available profit on top, firm rules (checked 4 Dec 2026), history |
 | Calculator | Trade planner: lot size for a chosen risk, target / stop result, 1R-3R prices, today's daily-loss room |
 | Rules | FundedNext 15K, FTMO 100K Standard, FTMO 100K Swing and FundingPips 100K 2-Step side by side (checked 4 Dec 2026). The last three are also selectable in Payout and Calculator as plans, without live data. The top bar stays in place when scrolling |
 
@@ -24,6 +24,21 @@ Every 30 s they also send price candles (up to 6 markets, 300 per timeframe, `co
 `install_mt5_feed.bat` also starts it with Windows; `stop_mt5_feed.bat` stops it; `uninstall_mt5_feed.bat` removes it.
 Status is in `logs/mt5_feed_<name>.log` (`reading account ... | web ✓`). Close the widgets when using it. The feed has
 no on-screen alerts. The PC and both MT5 terminals must be on. No EA is installed in MT5.
+
+## Start button
+Run `install_start_button.bat` once on the PC. The Start button on the website then opens a `goldfeed://` link that runs
+`start_mt5_feed.bat` (read-only data feed, no trading). The browser asks before opening it. It cannot work from a phone.
+Remove: `uninstall_start_button.bat`. The button shows "Data on" while live data is arriving.
+
+## Charts, payout, calculator
+- Each chart zooms and scrolls on its own; the Sync and Time buttons link them again.
+- Click a drawing to select it: drag to move, drag an end to reshape, recolour, Delete key or right click (Edit tool on touch).
+- HD candles by default; colours per market or for all charts; profit text on trade arrows is off until switched on.
+- Drawing tools (level, trend line, box, Fib, measure), EMA 9/21/50, SMA 200, Bollinger, RSI / MACD / Stochastic / ATR,
+  candle style and colours. Drawings and choices are saved in that browser only.
+- Payout shows the next payout date, available profit and what would arrive first. The slider ends at the available profit.
+- `$ USD / ₹ INR` shows amounts in rupees at the market rate from open.er-api.com (or your own rate under Payout >
+  Fees & options). Input boxes and rule texts stay in dollars. A bank or Rise rate is usually lower than the market rate.
 
 ## Ask Claude (MCP)
 `.mcp.json` registers `trading-dashboard` (`mcp_server/dashboard_mcp.py`): read-only tools for live accounts, closed
@@ -55,6 +70,10 @@ notes form per trade.
 - Uploading new trades never changes or deletes notes.
 
 ## Updating the trades
+While the feed runs, the server adds each newly closed trade to the journal by itself (not for demo or trial
+accounts). Those trades have no chart screenshot; stop and target are filled only if the server saw the position
+open. A later upload keeps them. Screenshots and payout history still need the upload below.
+
 Source folder on the PC (git-ignored): `data/dashboard/journal_src/`
 - `final.json` trades, `charts\*.png` chart images
 - `about.json` the "checked" date and the lines under "What to know about this data"

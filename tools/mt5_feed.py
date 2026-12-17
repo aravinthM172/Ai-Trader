@@ -14,6 +14,7 @@ Start with start_mt5_feed.bat; install_mt5_feed.bat also starts it with Windows.
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -71,7 +72,15 @@ def step(source, feed, cfg: dict, events: list) -> str:
     return f"reading account {data['login']}"
 
 
+def launch(root: Path = ROOT, run=subprocess.Popen) -> None:
+    """The website's Start button (goldfeed:// link): run start_mt5_feed.bat without a window.  Takes nothing from the link."""
+    run(["cmd.exe", "/c", str(root / "start_mt5_feed.bat")], cwd=str(root), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
 def main(argv: list[str]) -> int:
+    if "--launch" in argv:
+        launch()
+        return 0
     if "--stop" in argv:
         STATE.mkdir(exist_ok=True)
         STOP.write_text(str(time.time()))

@@ -835,3 +835,50 @@ def test_hidden_feed_uses_the_read_only_reader_and_saves_locally(tmp_path):
     assert mt5_feed.stop_asked(0, stop) and not mt5_feed.stop_asked(stop.stat().st_mtime + 1, stop)
     source = (Path(__file__).resolve().parents[1] / "tools" / "mt5_feed.py").read_text(encoding="utf-8")
     assert not any(x in source for x in ("order_send", ".login(", "symbol_select", "import MetaTrader5"))
+
+
+def test_start_button_link_only_runs_the_feed_script(tmp_path):
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(root / "tools"))
+    import mt5_feed
+    calls = []
+    mt5_feed.launch(tmp_path, run=lambda cmd, **kw: calls.append(cmd))
+    assert calls == [["cmd.exe", "/c", str(tmp_path / "start_mt5_feed.bat")]]
+    reg = (root / "install_start_button.bat").read_text()
+    assert "--launch" in reg and "%1" not in reg                      # nothing from the web link reaches the command
+    page = (root / "dashboard" / "journal.html").read_text(encoding="utf-8")
+    assert 'href="goldfeed://start"' in page
+
+
+def test_closed_trades_from_the_feed_go_into_the_journal(tmp_path):
+    t0 = int(datetime(2026, 12, 3, 9, 33, 12, tzinfo=timezone.utc).timestamp())          # 15:03:12 IST
+    old = {"id": 1, "n": 5, "a": "Funded 15K", "y": "XAUUSD", "s": "Buy", "o": "2026-12-03 15:03:12", "c": "2026-12-03 15:24:41",
+           "e": 1.0, "x": 2.0, "g": 10.0, "k": -1.0, "w": 0.0, "net": 9.0, "l": 0.5, "sl": None, "tp": None, "i": None}
+    ca.store_journal({"trades": [old], "images": {}, "about": {}, "money": {}}, data_dir=tmp_path)
+    ca.save_note({"ticket": 1, "fields": {"why": "keep me"}}, data_dir=tmp_path)
+
+    def row(ticket, start, net, wrong=0):
+        return {"ticket": ticket, "symbol": "XAUUSD", "type": "SELL", "volume": 0.5, "time_open": start + wrong, "time_close": start + 600 + wrong,
+                "price_open": 4000.0, "price_close": 3999.0, "profit": net, "commission": 0.0, "swap": 0.0, "net": net}
+
+    shift = 3 * 3600                                      # the PC sent broker time because its clock correction was missing
+    snap = {"login": 123456, "server": "FundedNext-Server 2", "firm": "FundedNext", "initial": 15000.0,
+            "positions": [{"ticket": 2, "sl": 4010.0, "tp": 0}],
+            "history": [row(1, t0, 9.0, shift), row(2, t0 + 3600, -5.0, shift), row(3, t0 - 86400, 1.0, shift)]}
+    assert ca.record_trades({**snap, "server": "FundingPips-Trial"}, data_dir=tmp_path) == 0
+    assert ca.record_trades(snap, data_dir=tmp_path) == 1                               # not the older one
+    assert ca.record_trades(snap, data_dir=tmp_path) == 0
+    new = ca.journal(data_dir=tmp_path)["trades"][-1]
+    assert (new["id"], new["n"], new["a"], new["o"], new["sl"], new["tp"]) == (2, 6, "Funded 15K", "2026-12-03 16:03:12", 4010.0, None)
+    assert ca.save_note({"ticket": 2, "fields": {"why": "auto"}}, data_dir=tmp_path)[0] == 200
+    ca.store_journal({"trades": [old], "images": {}, "about": {}, "money": {}}, data_dir=tmp_path)      # an old upload
+    assert [t["id"] for t in ca.journal(data_dir=tmp_path)["trades"]] == [1, 2]
+    assert ca.notes(data_dir=tmp_path)["2"]["why"] == "auto" and ca.notes(data_dir=tmp_path)["1"]["why"] == "keep me"
+    other = {**snap, "login": 998877, "firm": "FTMO 2-Step funded", "initial": 100000.0, "history": [row(50, t0, 3.0)]}
+    assert ca.record_trades(other, data_dir=tmp_path) == 1
+    assert ca.journal(data_dir=tmp_path)["trades"][-1]["a"] == "FTMO 100K \u00b78877"
+    (tmp_path / "journal.json").write_text("broken", encoding="utf-8")
+    assert ca.record_trades(snap, data_dir=tmp_path) == 0
+    assert (tmp_path / "journal.json").read_text(encoding="utf-8") == "broken"
