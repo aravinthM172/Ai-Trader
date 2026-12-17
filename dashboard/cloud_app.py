@@ -663,6 +663,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             return self._send(200, b'{"ok":true}')
         if self.path.split("?")[0].startswith("/mcp"):
+            given = urlsplit(self.path).path[len("/mcp/"):]
+            if "text/html" in (self.headers.get("Accept") or "") and given and mcp_key_ok(given):
+                page = ("<!doctype html><meta charset=utf-8><title>Private link</title><body style='font:16px system-ui;max-width:560px;margin:12vh auto;padding:0 18px'>"
+                        "<h2>This link works</h2><p>It is not a web page. Do not open it here. Copy it and paste it into the Claude app, ChatGPT "
+                        "or Claude Code (steps are on the <b>Connect</b> tab of your dashboard). Keep it private.</p>")
+                return self._send(200, page.encode(), "text/html; charset=utf-8")
             return self._send(405, b'{"error":"POST only"}', extra={"Allow": "POST"})
         if not self._auth():
             return

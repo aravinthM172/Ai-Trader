@@ -912,6 +912,9 @@ def test_remote_mcp_needs_the_key_and_is_read_only(site):
     assert "accounts" in call("journal_summary") and "trades" in call("journal_trades", {"n": "x"})
     assert json.loads(rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "rm"}})[2])["error"]["code"] == -32602
     assert _call(port, "GET", "/mcp/" + key)[0] == 405
+    st, _, body = _call(port, "GET", "/mcp/" + key, headers={"Accept": "text/html"})
+    assert st == 200 and b"This link works" in body
+    assert _call(port, "GET", "/mcp/wrong", headers={"Accept": "text/html"})[0] == 405
     ca._LIVE.clear()
 
 
