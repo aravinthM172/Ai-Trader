@@ -12,6 +12,9 @@ Cloud trading journal (runs on the Oracle Cloud VM).  Python stdlib only.
   GET  /api/bars           price candles for the charts      (Basic auth)
   GET  /api/live           live accounts                     (Basic auth)
   POST /mcp/<key>          read-only MCP over HTTPS for Claude / ChatGPT  (key in the link, or Authorization: Bearer <key>)
+  POST /api/ask            ask a question: finds the best passages of your rules, trades, notes, payouts and live accounts, then answers
+                           with Claude when an API key is set (env ANTHROPIC_API_KEY or file <data>/anthropic.key), else shows the passages
+  GET/POST /api/knowledge  list / save a rules document (any prop firm) the assistant can search   (Basic auth, same site for POST)
   GET  /api/mcp            the link and key to paste, built for the Connect tab   (Basic auth)
   GET  /healthz            liveness                          (no auth, no data)
 
@@ -439,6 +442,161 @@ def mcp_reply(msg, *, data_dir: Path = DATA):
     return bad(-32601, "method not found")
 
 
+# ---------- ask the website (retrieval, then Claude if a key is set) ----------
+ASK_MODEL, ASK_DAILY_MAX, ASK_CHUNK, ASK_TOP = "claude-haiku-5-5", 60, 700, 6
+MAX_DOC, MAX_DOCS = 60_000, 60
+_ASKED: dict = {}                                 # day -> questions answered by Claude
+_WORD = re.compile(r"[a-z0-9$%.]+")
+
+
+def _words(text: str) -> list[str]:
+    return [w.strip(".") for w in _WORD.findall(text.lower()) if w.strip(".")]
+
+
+def _chunks(title: str, text: str) -> list[tuple[str, str]]:
+    out, cur = [], ""
+    for line in str(text).splitlines():
+        if cur and len(cur) + len(line) > ASK_CHUNK:
+            out.append((title, cur.strip()))
+            cur = ""
+        cur += line + "\n"
+    if cur.strip():
+        out.append((title, cur.strip()))
+    return out
+
+
+def knowledge_list(*, data_dir: Path = DATA) -> list[dict]:
+    d = data_dir / "knowledge"
+    docs = []
+    for f in sorted(d.glob("*.txt")) if d.is_dir() else []:
+        try:
+            t = json.loads(f.read_text(encoding="utf-8"))
+            docs.append({"id": f.stem, "title": str(t.get("title", f.stem)), "text": str(t.get("text", ""))})
+        except Exception:
+            pass
+    return docs
+
+
+def knowledge_save(body, *, data_dir: Path = DATA) -> tuple[int, dict]:
+    if not isinstance(body, dict) or not isinstance(body.get("title"), str) or not isinstance(body.get("text", ""), str):
+        return 400, {"error": "title and text are needed"}
+    title = body["title"].strip()[:80]
+    ident = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60]
+    if not ident:
+        return 400, {"error": "give it a title"}
+    path = data_dir / "knowledge" / f"{ident}.txt"
+    text = body.get("text", "")
+    if len(text) > MAX_DOC:
+        return 413, {"error": "document too long"}
+    with _LOCK:
+        if not text.strip():
+            path.unlink(missing_ok=True)
+            return 200, {"ok": True, "removed": ident}
+        if not path.exists() and len(knowledge_list(data_dir=data_dir)) >= MAX_DOCS:
+            return 413, {"error": "too many documents"}
+        _write_json(path, {"title": title, "text": text})
+    return 200, {"ok": True, "id": ident}
+
+
+def corpus(*, data_dir: Path = DATA) -> list[tuple[str, str]]:
+    """Every passage the assistant may use -> (source title, text)."""
+    out = []
+    for a in live()["accounts"]:
+        out.append((f"Live account {a.get('login')}", f"{a.get('firm','')} {a.get('login')} balance {a.get('balance')} equity {a.get('equity')} start {a.get('initial')} "
+                    f"closed today {a.get('closed_today')} trades today {a.get('trades_today')} trading days {a.get('trading_days')}. Open: "
+                    + "; ".join(f"{p.get('type')} {p.get('symbol')} {p.get('volume')} P/L {p.get('profit')}" for p in a.get("positions", [])[:20])
+                    + ". Rule meters: " + "; ".join(str(m.get("text", m)) for m in a.get("meters", []))))
+    j = journal(data_dir=data_dir)
+    trades = [t for t in j.get("trades", []) if isinstance(t, dict)]
+    by: dict = {}
+    for t in trades:
+        r = by.setdefault(str(t.get("a", "")), [0, 0, 0.0])
+        r[0] += 1
+        r[1] += 1 if (t.get("net") or 0) > 0 else 0
+        r[2] = round(r[2] + (t.get("net") or 0), 2)
+    if by:
+        out.append(("Journal summary", "; ".join(f"account {k}: {v[0]} trades, {v[1]} wins, net {v[2]}" for k, v in by.items())))
+    for i in range(0, min(len(trades), 200), 10):
+        grp = trades[::-1][i:i + 10]
+        out.append(("Recent trades", "\n".join(f"{t.get('a')} {t.get('y')} {t.get('s')} opened {t.get('o')} closed {t.get('c')} lots {t.get('l')} net {t.get('net')}" for t in grp)))
+    if j.get("money"):
+        out += _chunks("Payouts", json.dumps(j["money"]))
+    for tid, n in (notes(data_dir=data_dir) or {}).items():
+        if isinstance(n, dict) and any(n.values()):
+            out.append((f"Note on trade {tid}", " ".join(f"{k}: {v}" for k, v in n.items() if v)))
+    for d in knowledge_list(data_dir=data_dir):
+        out += _chunks(d["title"], d["text"])
+    return out
+
+
+def retrieve(question: str, docs: list[tuple[str, str]], k: int = ASK_TOP) -> list[tuple[str, str]]:
+    """BM25 ranking of passages."""
+    q = set(_words(question))
+    if not q or not docs:
+        return []
+    toks = [_words(t + " " + x) for t, x in docs]
+    n, avg = len(docs), (sum(map(len, toks)) / len(docs)) or 1
+    df = {w: sum(1 for d in toks if w in d) for w in q}
+    scored = []
+    for (title, text), d in zip(docs, toks):
+        sc = 0.0
+        for w in q:
+            f = d.count(w)
+            if f:
+                sc += math.log(1 + (n - df[w] + .5) / (df[w] + .5)) * f * 2.2 / (f + 1.2 * (.25 + .75 * len(d) / avg))
+        if sc > 0:
+            scored.append((sc, title, text))
+    scored.sort(key=lambda r: -r[0])
+    return [(t, x) for _, t, x in scored[:k]]
+
+
+def ask_key(*, data_dir: Path = DATA) -> str:
+    k = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if not k:
+        try:
+            k = (data_dir / "anthropic.key").read_text().strip()
+        except OSError:
+            k = ""
+    return k
+
+
+def call_claude(question: str, passages: list[tuple[str, str]], key: str) -> str:
+    import urllib.request
+    context = "\n\n".join(f"[{i + 1}] {t}\n{x}" for i, (t, x) in enumerate(passages))
+    body = {"model": ASK_MODEL, "max_tokens": 700,
+            "system": ("You are the assistant inside a manual trader's dashboard. Answer ONLY from the numbered CONTEXT. If the answer is not there, say so "
+                       "and say what to add. Be brief, use the account currency, cite passages like [2]. Rules can be out of date: mention a checked date "
+                       "when the context has one. You cannot trade or change anything; do not tell the user to open or close a specific trade."),
+            "messages": [{"role": "user", "content": f"CONTEXT\n{context}\n\nQUESTION\n{question}"}]}
+    req = urllib.request.Request("https://api.anthropic.com/v1/messages", json.dumps(body).encode(),
+                                 {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+    with urllib.request.urlopen(req, timeout=40) as r:
+        return "".join(b.get("text", "") for b in json.load(r).get("content", []))
+
+
+def ask(question, *, data_dir: Path = DATA, llm=call_claude) -> tuple[int, dict]:
+    if not isinstance(question, str) or not question.strip():
+        return 400, {"error": "ask a question"}
+    question = question.strip()[:1000]
+    passages = retrieve(question, corpus(data_dir=data_dir))
+    sources = list(dict.fromkeys(t for t, _ in passages))
+    key = ask_key(data_dir=data_dir)
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    if key and passages and _ASKED.get(day, 0) < ASK_DAILY_MAX:
+        try:
+            ans = llm(question, passages, key)
+            _ASKED.clear()
+            _ASKED[day] = _ASKED.get(day, 0) + 1
+            return 200, {"mode": "ai", "answer": ans, "sources": sources}
+        except Exception:
+            pass                                              # fall back to the passages
+    note = "" if key else "No AI key set: showing the best matching passages. "
+    if key and _ASKED.get(day, 0) >= ASK_DAILY_MAX:
+        note = "Daily AI limit reached: showing passages. "
+    text = "\n\n".join(f"{t}:\n{x}" for t, x in passages[:3]) or "Nothing in your data matches that. Add the rules or notes under Ask > Add knowledge."
+    return 200, {"mode": "search", "answer": note + text, "sources": sources}
+
+
 def unzip(raw: bytes, limit: int = MAX_UNPACKED) -> bytes:
     d = zlib.decompressobj(16 + zlib.MAX_WBITS)
     out = d.decompress(raw, limit + 1)
@@ -509,6 +667,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._auth():
             return
         path = urlsplit(self.path).path
+        if path == "/api/knowledge":
+            docs = knowledge_list(data_dir=DATA)
+            return self._json(200, {"docs": [{"id": d["id"], "title": d["title"], "chars": len(d["text"]), "text": d["text"]} for d in docs],
+                                    "ai": bool(ask_key(data_dir=DATA)), "limit": ASK_DAILY_MAX})
         if path == "/api/mcp":
             key = mcp_key()
             return self._json(200, {"key": key, "path": f"/mcp/{key}"} if key else {"error": "no push token set"})
@@ -550,7 +712,29 @@ class Handler(BaseHTTPRequestHandler):
         out = mcp_reply(msg, data_dir=DATA)
         return self._json(200, out) if out is not None else self._send(202, b"")
 
+    def _page_post(self, handler):
+        """POST made by the logged-in page itself (Basic auth + same site) -> JSON body to `handler`."""
+        _, user, pw = _cfg()
+        if not (basic_ok(self.headers.get("Authorization"), user, pw) and same_site(self.headers)):
+            self._drain(MAX_NOTE_BODY)
+            if not self._auth():
+                return
+            return self._json(403, {"error": "only the page itself may do this"})
+        raw = self._body(MAX_DOC + 1000)
+        if raw is None:
+            return
+        try:
+            body = json.loads(raw)
+        except Exception:
+            return self._json(400, {"error": "bad json"})
+        self._json(*handler(body))
+
     def do_POST(self):
+        path0 = urlsplit(self.path).path
+        if path0 == "/api/ask":
+            return self._page_post(lambda b: ask((b or {}).get("question") if isinstance(b, dict) else None, data_dir=DATA))
+        if path0 == "/api/knowledge":
+            return self._page_post(lambda b: knowledge_save(b, data_dir=DATA))
         if urlsplit(self.path).path == "/mcp" or urlsplit(self.path).path.startswith("/mcp/"):
             return self._mcp()
         if self.path == "/api/journal/notes":                 # from the logged-in page

@@ -819,7 +819,7 @@ canvas.draw.armed.over { cursor: move; }
     <span class="spacer"></span>
     <span class="small muted" id="updated"></span>
   </div>
-  <nav class="nav" id="nav"><button type="button" data-tab="live">Dashboard</button><button type="button" data-tab="journal">Journal</button><button type="button" data-tab="payout">Payout</button><button type="button" data-tab="calc">Calculator</button><button type="button" data-tab="rules">Rules</button><button type="button" data-tab="connect">Connect</button></nav>
+  <nav class="nav" id="nav"><button type="button" data-tab="live">Dashboard</button><button type="button" data-tab="journal">Journal</button><button type="button" data-tab="payout">Payout</button><button type="button" data-tab="calc">Calculator</button><button type="button" data-tab="rules">Rules</button><button type="button" data-tab="ask">Ask</button><button type="button" data-tab="connect">Connect</button></nav>
 </header>
 
 <main>
@@ -925,9 +925,30 @@ canvas.draw.armed.over { cursor: move; }
   <p class="mut">Checked 4 Dec 2026 on the firms' own pages (FTMO Challenge terms dated 1 Nov 2026; the separate FTMO Account agreement was not read); FundedNext figures are for your 15K funded account. Rules change, and the firm's dashboard decides.</p>
 </div>
 
+<div id="tab-ask" class="page classic" hidden>
+  <header class="masthead"><div class="orn">Your data, searched</div><h1>Ask</h1></header>
+  <section class="card"><div id="astat" class="mut"></div>
+    <div id="alog" style="display:flex;flex-direction:column;gap:10px;margin:12px 0;max-height:52vh;overflow:auto"></div>
+    <div style="display:flex;gap:8px"><input id="aq2" style="flex:1" placeholder="Ask about your rules, trades, payouts, notes..." autocomplete="off"><button type="button" class="btn" id="asend">Ask</button></div>
+    <div class="chips" id="achips2" style="margin-top:8px"><button type="button" class="btn" data-q="How much of my daily loss limit is left?">Daily loss left</button><button type="button" class="btn" data-q="What is my payout split and what fees come off?">Payout fees</button><button type="button" class="btn" data-q="Which trades lost the most?">Biggest losses</button><button type="button" class="btn" data-q="Is news trading allowed on my account?">News rule</button></div>
+  </section>
+  <section class="card"><div class="need"><span>Add knowledge: rules of any prop firm you buy</span></div>
+    <p class="mut">Paste the firm's rules page text (or your own notes). It is stored on your server and searched whenever you ask. Your four built-in rule sets are added automatically. Saving an empty text removes a document.</p>
+    <input id="ktitle" style="width:100%;margin-bottom:8px" placeholder="Title, e.g. Acme 50K rules">
+    <textarea id="ktext" rows="6" style="width:100%" placeholder="Paste rules here: daily loss, max loss, profit split, payout cycle, news, weekend, EA / VPS..."></textarea>
+    <div style="margin-top:8px"><button type="button" class="btn" id="ksave">Save</button></div>
+    <div id="klist" style="margin-top:12px"></div>
+  </section>
+</div>
+
 <div id="tab-connect" class="page classic" hidden>
   <header class="masthead"><div class="orn">Ask Claude</div><h1>Connect</h1></header>
-  <section class="card"><div id="cstat"></div>
+  <section class="card"><div class="need"><span>Ask AI about your trading</span></div>
+    <textarea id="aq" rows="3" style="width:100%" placeholder="Ask anything: how am I doing today, what is my payout, can I risk 0.5% on gold..."></textarea>
+    <div class="chips" id="achips" style="margin:8px 0"><button type="button" class="btn" data-q="Use my trading-dashboard connector. Show my live accounts, open trades and how close I am to each rule limit today.">Today's risk</button><button type="button" class="btn" data-q="Use my trading-dashboard connector. What would I receive if I withdrew my available profit now, in dollars and rupees?">Payout now</button><button type="button" class="btn" data-q="I am buying a new prop firm account. I will paste its name and rules page. Extract: account size, profit target, daily loss, max loss, profit split, payout cycle and fees, news and weekend rules, and whether EAs or VPS are allowed. Then tell me how to add it to my dashboard Rules, Payout and Calculator, and what lot size fits a 0.5% risk. Ask me for the firm name and link first.">Add a new prop</button><button type="button" class="btn" data-q="Use my trading-dashboard connector. Review my last 20 closed trades and tell me my biggest mistakes and one rule to fix them.">Review my trades</button></div>
+    <div class="need"><span>Open with your question filled in</span><span><button type="button" class="btn" id="aclaude">Ask Claude</button> <button type="button" class="btn" id="agpt">Ask ChatGPT</button></span></div>
+    <p class="mut">The AI answers in Claude or ChatGPT, not on this page, so no AI key or cost is stored here. For it to see your accounts, connect your link once (below). If the question does not appear, it is copied: just paste it.</p>
+    <div id="cstat"></div>
     <div class="need"><span>Easy way: your link (works from any device)</span><button type="button" class="btn" data-copy="clink">Copy link</button></div><pre class="code" id="clink">loading...</pre>
     <div class="need"><span>Your key (the last part of the link)</span><button type="button" class="btn" data-copy="ckey">Copy key</button></div><pre class="code" id="ckey"></pre>
     <div class="need"><span>Claude Code: paste and run</span><button type="button" class="btn" data-copy="cweb">Copy command</button></div><pre class="code" id="cweb"></pre>
@@ -1050,7 +1071,7 @@ addEventListener('focus',()=>{if(notesOk&&!P.size)loadNotes().then(()=>{fill();i
 </script>
 <script>
 // ---- tabs ----------------------------------------------------------------------------------------------
-const TABS=['live','journal','payout','calc','rules','connect'];let LIVE=[],liveError='',liveGot=false;
+const TABS=['live','journal','payout','calc','rules','ask','connect'];let LIVE=[],liveError='',liveGot=false;
 const num=i=>{const v=parseFloat($(i).value);return Number.isFinite(v)?v:0};
 const cls=v=>v>0?'up':v<0?'dn':'';
 const plain=v=>(v<0?'-':'')+amt(v);
@@ -1061,7 +1082,7 @@ const span=s=>!Number.isFinite(s)||s<0?'-':s<60?Math.floor(s)+'s':s<3600?Math.fl
 const table=(heads,rows,empty)=>`<div class="scroll"><table><thead><tr>${heads.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>Array.isArray(c)?`<td class="${c[1]}">${esc(c[0])}</td>`:`<td>${esc(c)}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${heads.length}">${esc(empty)}</td></tr>`}</tbody></table></div>`;
 function show(tab){if(!TABS.includes(tab))tab='live';if(tab!=='journal'&&$('dlg').open)$('dlg').close();TABS.forEach(t=>$('tab-'+t).hidden=t!==tab);$('jbtn').hidden=tab!=='journal';
 $('nav').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));if(location.hash!=='#'+tab)history.replaceState(null,'','#'+tab);
-if(tab==='payout')fillPayout();if(tab==='calc')fillCalc();if(tab==='rules')drawRules();if(tab==='connect')drawConnect();if(tab==='live')poll();scrollTo(0,0)}
+if(tab==='payout')fillPayout();if(tab==='calc')fillCalc();if(tab==='rules')drawRules();if(tab==='connect')drawConnect();if(tab==='ask')drawAsk();if(tab==='live')poll();scrollTo(0,0)}
 $('nav').onclick=e=>{const b=e.target.closest('[data-tab]');if(b)show(b.dataset.tab)};
 
 // ---- live accounts (sent by the desktop widgets) ---------------------------------------------------------
@@ -1293,6 +1314,29 @@ LIVE.forEach(a=>{L.push('',`Account ${a.firm||''} ${a.login} (${a.server||''}): 
 (a.history||[]).slice(-10).forEach(h=>L.push(`  closed: ${h.type||''} ${h.symbol||''} ${h.volume||''} net ${h.net??h.profit}`))});
 const m=MONEY||{};if((m.history||[]).length){L.push('','Payouts received:');m.history.forEach(p=>L.push(`  ${p.date} ${p.account} ${p.method} ${p.amount}`))}
 const t=L.join('\n');(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('Snapshot copied. Paste it into ChatGPT.'),()=>toast('Copy blocked by the browser.'))};
+(()=>{const q=()=>$('aq').value.trim();
+const go=(url,name)=>{const t=q();if(!t){toast('Type a question first.');return}
+try{navigator.clipboard&&navigator.clipboard.writeText(t)}catch(e){}
+window.open(url+encodeURIComponent(t),'_blank','noopener');toast('Opening '+name+'. Your question is also copied: paste it if the box is empty.')};
+$('aclaude').onclick=()=>go('https://claude.ai/new?q=','Claude');$('agpt').onclick=()=>go('https://chatgpt.com/?q=','ChatGPT');
+$('achips').onclick=e=>{const b=e.target.closest('[data-q]');if(b){$('aq').value=b.dataset.q;$('aq').focus()}}})();
+const NLC=String.fromCharCode(10);let askBusy=false,KDOCS=[];
+const jpost=(u,o)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)}).then(r=>r.json().then(j=>({ok:r.ok,j})));
+const ruleDocs=()=>['fundednext','ftmo-std','ftmo-swing','fundingpips'].filter(k=>RULES[k]).map(k=>{const r=RULES[k];return{title:r.title+' rules',text:'Source: '+r.source+NLC+'Checked 4 Dec 2026.'+NLC+r.lines.map(x=>x[0]+': '+x[1]).join(NLC)}});
+async function drawAsk(){try{const d=await (await fetch('/api/knowledge',{cache:'no-store'})).json();KDOCS=d.docs||[];
+for(const r of ruleDocs()){const h=KDOCS.find(x=>x.title===r.title);if(!h||h.text!==r.text)await jpost('/api/knowledge',r)}
+if(ruleDocs().some(r=>!KDOCS.find(x=>x.title===r.title&&x.text===r.text))){KDOCS=(await (await fetch('/api/knowledge',{cache:'no-store'})).json()).docs||[]}
+$('astat').textContent=d.ai?`AI answers on (up to ${d.limit} a day). ${KDOCS.length} documents searched, plus your live accounts, journal, notes and payouts.`:`Search only: no AI key on the server yet, so you get the best matching passages. ${KDOCS.length} documents searched.`;
+$('klist').innerHTML=KDOCS.map(k=>`<div class="need"><span>${esc(k.title)} <span class="muted small">${k.chars} characters</span></span><button type="button" class="btn" data-del="${esc(k.title)}">Remove</button></div>`).join('')}catch(e){$('astat').textContent='Could not load. Reload the page.'}}
+function bubble(t,who,src){const d=document.createElement('div');d.style.cssText='white-space:pre-wrap;padding:10px 12px;border:1px solid var(--border);border-radius:10px;max-width:92%;'+(who==='me'?'align-self:flex-end;background:var(--surface-2)':'align-self:flex-start');d.textContent=t;
+if(src&&src.length){const s=document.createElement('div');s.className='muted small';s.style.marginTop='6px';s.textContent='From: '+src.join(', ');d.appendChild(s)}$('alog').appendChild(d);$('alog').scrollTop=1e9;return d}
+async function sendAsk(){const q=$('aq2').value.trim();if(!q||askBusy)return;askBusy=true;$('aq2').value='';bubble(q,'me');const w=bubble('Searching...','ai');
+try{const r=await jpost('/api/ask',{question:q});w.remove();bubble(r.ok?r.j.answer:(r.j.error||'Failed'),'ai',r.ok?r.j.sources:null)}catch(e){w.remove();bubble('Could not reach the server.','ai')}askBusy=false}
+$('asend').onclick=sendAsk;$('aq2').onkeydown=e=>{if(e.key==='Enter')sendAsk()};
+$('achips2').onclick=e=>{const b=e.target.closest('[data-q]');if(b){$('aq2').value=b.dataset.q;sendAsk()}};
+$('ksave').onclick=async()=>{const title=$('ktitle').value.trim(),text=$('ktext').value;if(!title){toast('Give it a title.');return}
+const r=await jpost('/api/knowledge',{title,text});if(r.ok){toast(text.trim()?'Saved.':'Removed.');$('ktitle').value='';$('ktext').value='';drawAsk()}else toast(r.j.error||'Could not save.')};
+$('klist').onclick=async e=>{const b=e.target.closest('[data-del]');if(!b)return;const r=await jpost('/api/knowledge',{title:b.dataset.del,text:''});if(r.ok){toast('Removed. Built-in rules come back when you reopen this tab.');drawAsk()}};
 let toastTimer=0;
 function toast(text){const t=$('toast');t.textContent=text;t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.hidden=true,9000)}
 async function fetchRate(){                      // public market rate; nothing about you is sent

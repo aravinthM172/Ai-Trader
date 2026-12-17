@@ -913,3 +913,35 @@ def test_remote_mcp_needs_the_key_and_is_read_only(site):
     assert json.loads(rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "rm"}})[2])["error"]["code"] == -32602
     assert _call(port, "GET", "/mcp/" + key)[0] == 405
     ca._LIVE.clear()
+
+
+def test_connect_tab_has_ask_ai_buttons_without_any_api_key():
+    page = (__import__("pathlib").Path(__file__).resolve().parents[1] / "dashboard" / "journal.html").read_text(encoding="utf-8")
+    assert "claude.ai/new?q=" in page and "chatgpt.com/?q=" in page
+    assert "api.anthropic.com" not in page and "sk-ant" not in page
+
+
+def test_ask_the_website_finds_passages_and_answers(site):
+    port, tmp = site
+    ca._LIVE.clear(); ca._ASKED.clear()
+    post = lambda path, obj, h=None: _call(port, "POST", path, json.dumps(obj).encode(), h or {**JSON, "Origin": f"http://127.0.0.1:{port}"})
+    assert post("/api/knowledge", {"title": "Acme 50K rules", "text": "Daily loss limit is 4 percent.\nMax drawdown 8 percent trailing.\nPayout split 90 percent monthly."})[0] == 200
+    assert post("/api/knowledge", {"title": "Other firm", "text": "News trading is banned for two minutes."})[0] == 200
+    assert post("/api/knowledge", {"title": "x", "text": "y" * 70_000})[0] == 413
+    assert _call(port, "POST", "/api/ask", b"{}", {**JSON, "Sec-Fetch-Site": "cross-site"})[0] == 403                      # not from the page itself
+    assert _call(port, "POST", "/api/ask", b"{}", {"Content-Type": "application/json"})[0] == 401
+    st, _, body = post("/api/ask", {"question": "what is the payout split at Acme?"})
+    got = json.loads(body)
+    assert st == 200 and got["mode"] == "search" and "90 percent" in got["answer"] and got["sources"][0] == "Acme 50K rules"
+    calls = []
+    status, out = ca.ask("daily loss limit?", data_dir=tmp, llm=lambda q, p, k: calls.append((q, p, k)) or "4 percent [1]")
+    assert out["mode"] == "search" and not calls                                             # no key -> no model call
+    (tmp / "anthropic.key").write_text("sk-test")
+    status, out = ca.ask("daily loss limit?", data_dir=tmp, llm=lambda q, p, k: calls.append((q, p, k)) or "4 percent [1]")
+    assert out == {"mode": "ai", "answer": "4 percent [1]", "sources": ["Acme 50K rules"]} and calls[0][2] == "sk-test"
+    status, out = ca.ask("daily loss limit?", data_dir=tmp, llm=lambda *a: 1 / 0)             # model down -> still answers from the passages
+    assert out["mode"] == "search" and "4 percent" in out["answer"]
+    assert ca.ask("", data_dir=tmp)[0] == 400
+    assert post("/api/knowledge", {"title": "Other firm", "text": ""})[0] == 200               # empty text removes it
+    assert [d["title"] for d in ca.knowledge_list(data_dir=tmp)] == ["Acme 50K rules"]
+    ca._ASKED.clear()
