@@ -982,7 +982,9 @@ canvas.draw.armed.over { cursor: move; }
 <script>
 // ---- currency: every amount can be shown in rupees (the choice reloads the page) ---------------------------
 const FXS=(()=>{let on=false,auto=0,own=0,at='';try{on=localStorage.getItem('dash-cur')==='INR';own=+localStorage.getItem('dash-inr')||0;auto=+localStorage.getItem('dash-inr-auto')||0;at=localStorage.getItem('dash-inr-at')||''}catch(e){}return{on,auto,own,at}})();
-const fxRate=()=>FXS.own||FXS.auto;
+const BANK_RATE=90.11;/* rupees per dollar your bank paid on the 15 Dec 2026 withdrawal; type your own under Fees & options to override */
+const bankRate=()=>+((typeof MONEY==='object'&&MONEY)||{}).bank_rate||BANK_RATE;
+const fxRate=()=>FXS.own||bankRate()||FXS.auto;
 const inrOn=()=>FXS.on&&fxRate()>0;
 const inr=v=>'₹'+Math.abs(v).toLocaleString('en-IN',{minimumFractionDigits:0,maximumFractionDigits:Math.abs(v)<100?2:0});
 const dollars=v=>'$'+Math.abs(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -1181,7 +1183,7 @@ function syncSlider(v){const a=PA[pi],max=Math.round(sliderMax(a)*100)/100,r=$('
 r.disabled=!max;r.max=max||1;r.value=Math.min(v,max);r.style.setProperty('--fill',pct+'%');
 $('ppct').textContent=!max?(a.initial&&a.balance?'no profit to withdraw yet':'starting balance unknown'):over?'more than you have available':`${pct.toFixed(0)}% of ${a.plan?'a 10% gain':'what is available'}`;
 $('ppct').className=over?'dn':'';$('pmax').textContent=max?`max ${plain(max)}`:''}
-function drawPayout(){const a=PA[pi];if(!a)return;const k=firmKey(a),ftmo=k==='ftmo',m=METHODS[k][method],gross=num('pg'),args=inputs(),b=breakdown(gross,...args),tax=b.net*num('pt')/100,keep=b.net-tax,fx=num('pi')||FXS.auto;
+function drawPayout(){const a=PA[pi];if(!a)return;const k=firmKey(a),ftmo=k==='ftmo',m=METHODS[k][method],gross=num('pg'),args=inputs(),b=breakdown(gross,...args),tax=b.net*num('pt')/100,keep=b.net-tax,fx=num('pi')||bankRate()||FXS.auto;
 $('pacct').innerHTML=PA.map((x,i)=>`<button type="button" data-i="${i}" class="${i===pi?'on':''}"><span>${esc(x.name)}</span><b>${x.plan?'plan':x.initial&&x.balance?esc(usd(x.balance-x.initial)):'—'}</b></button>`).join('');
 $('pnews').hidden=ftmo;$('psrc').textContent=typed?'your own figure':a.plan?'not a connected account: type the profit':a.live?'following your live closed balance':a.initial?'from the saved balance':'type the profit';
 const line=(label,value,c)=>`<div class="ln ${c||''}"><span>${esc(label)}</span><i></i><b>${esc(value)}</b></div>`;
@@ -1200,7 +1202,7 @@ $('pg').oninput=()=>{typed=true;syncSlider(num('pg'));drawPayout()};
 $('prange').oninput=()=>{typed=true;const v=+$('prange').value;$('pg').value=v?v.toFixed(2):'';syncSlider(v);drawPayout()};
 $('pchips').onclick=e=>{const b=e.target.closest('[data-p]');if(!b)return;const p=+b.dataset.p;$('pg').blur();if(p){setAmount(sliderMax(PA[pi])*p/100,true)}else{typed=false;setAmount(available(PA[pi]),false)}drawPayout()};
 ['ps','pr','pf','pc','pi','pt','pn'].forEach(i=>$(i).oninput=drawPayout);
-try{$('pi').placeholder=FXS.auto?FXS.auto.toFixed(2)+' (market)':'your bank rate';$('pi').value=localStorage.getItem('dash-inr')||'';$('pt').value=localStorage.getItem('dash-tax')||'0'}catch(e){}
+try{$('pi').placeholder=bankRate()?bankRate().toFixed(2)+' (your bank, last payout)':FXS.auto?FXS.auto.toFixed(2)+' (market)':'your bank rate';$('pi').value=localStorage.getItem('dash-inr')||'';$('pt').value=localStorage.getItem('dash-tax')||'0'}catch(e){}
 [['pi','dash-inr'],['pt','dash-tax']].forEach(([i,k])=>$(i).onchange=()=>{try{localStorage.setItem(k,$(i).value)}catch(e){}});
 
 // ---- trade planner (profit calculator) -------------------------------------------------------------------
@@ -1351,7 +1353,7 @@ let toastTimer=0;
 function toast(text){const t=$('toast');t.textContent=text;t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.hidden=true,9000)}
 async function fetchRate(){                      // public market rate; nothing about you is sent
 try{const r=await fetch('https://open.er-api.com/v6/latest/USD',{credentials:'omit',referrerPolicy:'no-referrer'});const v=+((await r.json()).rates||{}).INR;
-if(v>20&&v<500){FXS.auto=v;localStorage.setItem('dash-inr-auto',v);localStorage.setItem('dash-inr-at',Date.now());$('pi').placeholder=v.toFixed(2)+' (market)';return true}}catch(e){}
+if(v>20&&v<500){FXS.auto=v;localStorage.setItem('dash-inr-auto',v);localStorage.setItem('dash-inr-at',Date.now());if(!bankRate())$('pi').placeholder=v.toFixed(2)+' (market)';return true}}catch(e){}
 return false}
 $('curBtn').textContent=inrOn()?'₹ INR':'$ USD';
 $('curBtn').onclick=async()=>{const want=!inrOn();

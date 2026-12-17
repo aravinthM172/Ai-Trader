@@ -1018,3 +1018,8 @@ def test_fundednext_signin_and_read_only_questions(tmp_path, monkeypatch):
     assert ca.fn_ask("balance", data_dir=tmp_path)[0] == 200 and ca._fn_load(tmp_path)["access_token"] == "tok2"
     assert ca.fn_disconnect(data_dir=tmp_path)[0] == 200 and ca.fn_status(data_dir=tmp_path)["connected"] is False
     assert "access_token" not in ca._fn_load(tmp_path)
+
+
+def test_payout_page_defaults_to_the_banks_real_rate():
+    page = (__import__("pathlib").Path(__file__).resolve().parents[1] / "dashboard" / "journal.html").read_text(encoding="utf-8")
+    assert "const BANK_RATE=90.11" in page and "fx=num('pi')||bankRate()||FXS.auto" in page
