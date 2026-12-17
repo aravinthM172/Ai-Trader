@@ -11,6 +11,8 @@ Cloud trading journal (runs on the Oracle Cloud VM).  Python stdlib only.
   POST /api/bars           price candles from the desktop widget (Bearer token; kept in memory only)
   GET  /api/bars           price candles for the charts      (Basic auth)
   GET  /api/live           live accounts                     (Basic auth)
+  POST /mcp/<key>          read-only MCP over HTTPS for Claude / ChatGPT  (key in the link, or Authorization: Bearer <key>)
+  GET  /api/mcp            the link and key to paste, built for the Connect tab   (Basic auth)
   GET  /healthz            liveness                          (no auth, no data)
 
 The bot dashboard, bot commands and the airdrop page are no longer served: this server cannot control anything.
@@ -353,6 +355,90 @@ def bars() -> dict:
         return {"accounts": dict(_BARS)}
 
 
+# ---------- read-only MCP over HTTPS (Streamable HTTP, stateless) ----------
+MCP_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+MCP_TOOLS = {
+    "live_accounts": ("Each MT5 account syncing now: equity, balance, open trades, rule meters, alerts.", {}),
+    "live_closed_trades": ("Last n closed trades per live account, newest first (max 100).", {"n": "integer"}),
+    "journal_summary": ("Totals and per-account results of the uploaded trade journal.", {}),
+    "journal_trades": ("Last n journal trades, newest first (max 100).", {"n": "integer"}),
+    "payouts": ("Payout terms and history saved with the journal (see its checked date).", {}),
+}
+
+
+def mcp_key(token: str | None = None) -> str:
+    """The key for the MCP link: derived from the push token, so there is nothing more to store.  Empty if no token is set."""
+    token = _cfg()[0] if token is None else token
+    return hmac.new(token.encode(), b"trader-dashboard-mcp-v1", "sha256").hexdigest()[:40] if token else ""
+
+
+def mcp_key_ok(given: str) -> bool:
+    key = mcp_key()
+    return bool(key) and hmac.compare_digest(given.encode(), key.encode())
+
+
+def _n(args, default=20):
+    try:
+        return max(1, min(100, int((args or {}).get("n", default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def mcp_tool(name: str, args: dict, *, data_dir: Path = DATA):
+    if name == "live_accounts":
+        acc = [{k: v for k, v in a.items() if k not in ("history", "specs")} for a in live()["accounts"]]
+        return {"accounts": acc} if acc else {"error": "no live data: open MT5 on the PC (the feed starts by itself)"}
+    if name == "live_closed_trades":
+        return {"accounts": [{"login": a.get("login"), "closed": (a.get("history") or [])[-_n(args):][::-1]} for a in live()["accounts"]]}
+    j = journal(data_dir=data_dir)
+    trades = [t for t in j.get("trades", []) if isinstance(t, dict)]
+    if name == "journal_trades":
+        return {"trades": trades[-_n(args):][::-1], "total": len(trades)}
+    if name == "journal_summary":
+        by: dict = {}
+        for t in trades:
+            r = by.setdefault(str(t.get("a", "")), {"trades": 0, "wins": 0, "net": 0.0})
+            r["trades"] += 1
+            r["wins"] += 1 if (t.get("net") or 0) > 0 else 0
+            r["net"] = round(r["net"] + (t.get("net") or 0), 2)
+        return {"trades": len(trades), "accounts": by}
+    if name == "payouts":
+        return j.get("money") or {"error": "no payouts uploaded"}
+    raise KeyError(name)
+
+
+def mcp_reply(msg, *, data_dir: Path = DATA):
+    """One JSON-RPC message -> reply dict, or None for a notification."""
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
+    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+    if mid is None:
+        return None
+    ok = lambda r: {"jsonrpc": "2.0", "id": mid, "result": r}
+    bad = lambda c, m: {"jsonrpc": "2.0", "id": mid, "error": {"code": c, "message": m}}
+    if method == "initialize":
+        want = params.get("protocolVersion")
+        return ok({"protocolVersion": want if want in MCP_VERSIONS else MCP_VERSIONS[0], "capabilities": {"tools": {}},
+                   "serverInfo": {"name": "trading-dashboard", "version": "1"},
+                   "instructions": "Read-only view of the owner's manual trading. Nothing here can trade or change anything."})
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": [{"name": n, "description": d, "annotations": {"readOnlyHint": True},
+                              "inputSchema": {"type": "object", "properties": {k: {"type": t} for k, t in props.items()}}}
+                             for n, (d, props) in MCP_TOOLS.items()]})
+    if method == "tools/call":
+        name = params.get("name")
+        if name not in MCP_TOOLS:
+            return bad(-32602, "unknown tool")
+        try:
+            out = mcp_tool(name, params.get("arguments") or {}, data_dir=data_dir)
+        except Exception:
+            return ok({"content": [{"type": "text", "text": "the server could not read this"}], "isError": True})
+        return ok({"content": [{"type": "text", "text": json.dumps(out, default=str)}]})
+    return bad(-32601, "method not found")
+
+
 def unzip(raw: bytes, limit: int = MAX_UNPACKED) -> bytes:
     d = zlib.decompressobj(16 + zlib.MAX_WBITS)
     out = d.decompress(raw, limit + 1)
@@ -418,9 +504,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/healthz":
             return self._send(200, b'{"ok":true}')
+        if self.path.split("?")[0].startswith("/mcp"):
+            return self._send(405, b'{"error":"POST only"}', extra={"Allow": "POST"})
         if not self._auth():
             return
         path = urlsplit(self.path).path
+        if path == "/api/mcp":
+            key = mcp_key()
+            return self._json(200, {"key": key, "path": f"/mcp/{key}"} if key else {"error": "no push token set"})
         if path in ("/", "/index.html"):
             return self._send(302, b"", "text/plain", {"Location": "/journal"})
         if path == "/journal":
@@ -436,7 +527,32 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(500, {"error": "a journal file on the server cannot be read"})
         self._json(404, {"error": "not found"})
 
+    def _mcp(self):
+        path = urlsplit(self.path).path
+        given = path[len("/mcp/"):] if path.startswith("/mcp/") else ""
+        if not given:
+            auth = self.headers.get("Authorization") or ""
+            given = auth[7:] if auth.startswith("Bearer ") else ""
+        if not mcp_key_ok(given):
+            self._drain(MAX_NOTE_BODY)
+            time.sleep(0.5)
+            return self._json(401, {"error": "auth"})
+        raw = self._body(MAX_NOTE_BODY)
+        if raw is None:
+            return
+        try:
+            msg = json.loads(raw)
+        except Exception:
+            return self._json(400, {"error": "bad json"})
+        if isinstance(msg, list):
+            out = [r for r in (mcp_reply(m, data_dir=DATA) for m in msg[:20]) if r is not None]
+            return self._json(200, out) if out else self._send(202, b"")
+        out = mcp_reply(msg, data_dir=DATA)
+        return self._json(200, out) if out is not None else self._send(202, b"")
+
     def do_POST(self):
+        if urlsplit(self.path).path == "/mcp" or urlsplit(self.path).path.startswith("/mcp/"):
+            return self._mcp()
         if self.path == "/api/journal/notes":                 # from the logged-in page
             _, user, pw = _cfg()
             if not (basic_ok(self.headers.get("Authorization"), user, pw) and same_site(self.headers)):

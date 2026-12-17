@@ -888,3 +888,28 @@ def test_connect_tab_gives_claude_setup_commands():
     page = (__import__("pathlib").Path(__file__).resolve().parents[1] / "dashboard" / "journal.html").read_text(encoding="utf-8")
     assert 'data-tab="connect"' in page and 'id="tab-connect"' in page
     assert "claude mcp add trading-dashboard" in page and "mcp_server" in page
+
+
+def test_remote_mcp_needs_the_key_and_is_read_only(site):
+    port, tmp = site
+    ca._LIVE.clear()
+    ca.store_live(_snap())
+    key = ca.mcp_key()
+    assert len(key) == 40 and key == ca.mcp_key()
+    assert _get(port, "/api/mcp")[1]["path"] == f"/mcp/{key}"
+    assert _call(port, "GET", "/api/mcp")[0] == 401                           # the key itself is behind the login
+    rpc = lambda m, path=f"/mcp/{key}", h=None: _call(port, "POST", path, json.dumps(m).encode(), h or {})
+    assert rpc({"jsonrpc": "2.0", "id": 1, "method": "ping"}, "/mcp/wrong")[0] == 401
+    assert rpc({"jsonrpc": "2.0", "id": 1, "method": "ping"}, "/mcp")[0] == 401
+    assert rpc({"jsonrpc": "2.0", "id": 1, "method": "ping"}, "/mcp", {"Authorization": f"Bearer {key}"})[0] == 200
+    st, _, body = rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+    assert st == 200 and json.loads(body)["result"]["capabilities"] == {"tools": {}}
+    assert rpc({"jsonrpc": "2.0", "method": "notifications/initialized"})[0] == 202
+    tools = json.loads(rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})[2])["result"]["tools"]
+    assert {t["name"] for t in tools} == set(ca.MCP_TOOLS) and all(t["annotations"]["readOnlyHint"] for t in tools)
+    call = lambda n, a=None: json.loads(json.loads(rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": n, "arguments": a or {}}})[2])["result"]["content"][0]["text"])
+    assert call("live_accounts")["accounts"][0]["login"] == 111 and "history" not in call("live_accounts")["accounts"][0]
+    assert "accounts" in call("journal_summary") and "trades" in call("journal_trades", {"n": "x"})
+    assert json.loads(rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "rm"}})[2])["error"]["code"] == -32602
+    assert _call(port, "GET", "/mcp/" + key)[0] == 405
+    ca._LIVE.clear()

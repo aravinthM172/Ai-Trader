@@ -928,11 +928,15 @@ canvas.draw.armed.over { cursor: move; }
 <div id="tab-connect" class="page classic" hidden>
   <header class="masthead"><div class="orn">Ask Claude</div><h1>Connect</h1></header>
   <section class="card"><div id="cstat"></div>
-    <p class="mut">Claude connects to a small read-only program on your PC (<b>trading-dashboard</b>). It reads the live accounts, closed trades, journal, payouts, payout estimate and trade planner. It cannot trade, log in or change anything.</p>
-    <div class="need"><span>1. Claude Code (terminal)</span><button type="button" class="btn" data-copy="cc">Copy command</button></div><pre class="code" id="cc"></pre>
-    <div class="need"><span>2. Claude Desktop (add to claude_desktop_config.json)</span><button type="button" class="btn" data-copy="cd">Copy config</button></div><pre class="code" id="cd"></pre>
-    <div class="need"><span>3. ChatGPT (it cannot reach a program on your PC)</span><button type="button" class="btn" id="cgpt">Copy snapshot for ChatGPT</button></div>
-    <p class="mut">ChatGPT only connects to public web servers, so there is no safe direct link. This copies your live accounts, open trades, last 10 closed trades and payout history as text. Paste it into ChatGPT and ask your question. It is a snapshot from this moment and contains no passwords.</p>
+    <div class="need"><span>Easy way: your link (works from any device)</span><button type="button" class="btn" data-copy="clink">Copy link</button></div><pre class="code" id="clink">loading...</pre>
+    <div class="need"><span>Your key (the last part of the link)</span><button type="button" class="btn" data-copy="ckey">Copy key</button></div><pre class="code" id="ckey"></pre>
+    <div class="need"><span>Claude Code: paste and run</span><button type="button" class="btn" data-copy="cweb">Copy command</button></div><pre class="code" id="cweb"></pre>
+    <p class="mut"><b>Claude app / claude.ai:</b> Settings, Connectors, Add custom connector, paste the link. <b>ChatGPT:</b> Settings, Connectors, Advanced, turn on Developer mode, Create, paste the link, set authentication to None. Anyone with the link can read your accounts, so keep it private. It is read-only: it cannot trade or change anything.</p>
+    <p class="mut">Or the local way, where Claude connects to a small read-only program on your PC (<b>trading-dashboard</b>). It reads the live accounts, closed trades, journal, payouts, payout estimate and trade planner. It cannot trade, log in or change anything.</p>
+    <div class="need"><span>Local 1. Claude Code (terminal)</span><button type="button" class="btn" data-copy="cc">Copy command</button></div><pre class="code" id="cc"></pre>
+    <div class="need"><span>Local 2. Claude Desktop (add to claude_desktop_config.json)</span><button type="button" class="btn" data-copy="cd">Copy config</button></div><pre class="code" id="cd"></pre>
+    <div class="need"><span>No connector: ChatGPT snapshot</span><button type="button" class="btn" id="cgpt">Copy snapshot for ChatGPT</button></div>
+    <p class="mut">This copies your live accounts, open trades, last 10 closed trades and payout history as text. Paste it into ChatGPT and ask your question. It is a snapshot from this moment and contains no passwords.</p>
     <p class="mut">Needs the MT5 feed running on the PC for live numbers (it starts by itself when MT5 is open). Install folder: <input id="cpath" class="inp" style="min-width:min(100%,360px)" spellcheck="false"> (saved in this browser). Then ask Claude: "show my live accounts" or "payout estimate".</p>
   </section>
 </div>
@@ -1271,12 +1275,13 @@ $('ct').value=(en+side*Math.abs(en-sl)*+b.dataset.k).toFixed(digits());calc()};
 $('cside').addEventListener('click',()=>{const en=num('ce'),tp=num('ct');if(tp&&en&&side*(tp-en)<0)$('ct').value='';stopFromDistance();calc()});
 
 // ---- messages, currency switch, start button -----------------------------------------------------------------
-function drawConnect(){let dir='D:\Downloads\Project\gold-ai-trader';try{dir=localStorage.getItem('dash-mcp-dir')||dir}catch(e){}
-const box=$('cpath');if(document.activeElement!==box)box.value=dir;dir=(box.value||dir).replace(/[\/]+$/,'');
-const py=dir+'\venv\Scripts\python.exe',sc=dir+'\mcp_server\dashboard_mcp.py';
-$('cc').textContent=`claude mcp add trading-dashboard -- "${py}" "${sc}"`;
+function drawConnect(){const B=String.fromCharCode(92);let dir='D:'+B+'Downloads'+B+'Project'+B+'gold-ai-trader';try{dir=localStorage.getItem('dash-mcp-dir')||dir}catch(e){}
+const box=$('cpath');if(document.activeElement!==box)box.value=dir;dir=(box.value||dir).trim();while(dir.length>3&&(dir.endsWith(B)||dir.endsWith('/')))dir=dir.slice(0,-1);
+const py=dir+B+'venv'+B+'Scripts'+B+'python.exe',sc=dir+B+'mcp_server'+B+'dashboard_mcp.py';
+$('cc').textContent='claude mcp add trading-dashboard -- "'+py+'" "'+sc+'"';
 $('cd').textContent=JSON.stringify({mcpServers:{'trading-dashboard':{command:py,args:[sc]}}},null,2);
-const n=LIVE.length;$('cstat').innerHTML=`<div class="need"><span>Live data from your PC</span><b class="${n?'up':'dn'}">${n?n+' account'+(n>1?'s':'')+' syncing':'not syncing - open MT5'}</b></div>`}
+const n=LIVE.length;fetch('/api/mcp',{cache:'no-store'}).then(r=>r.json()).then(d=>{const u=d.path?location.origin+d.path:'';$('clink').textContent=u||(d.error||'not available');$('ckey').textContent=d.key||'';$('cweb').textContent=u?`claude mcp add --transport http trading-dashboard ${u}`:''}).catch(()=>{$('clink').textContent='could not load the link'});
+$('cstat').innerHTML=`<div class="need"><span>Live data from your PC</span><b class="${n?'up':'dn'}">${n?n+' account'+(n>1?'s':'')+' syncing':'not syncing - open MT5'}</b></div>`}
 $('cpath').oninput=()=>{try{localStorage.setItem('dash-mcp-dir',$('cpath').value.trim())}catch(e){}drawConnect()};
 document.addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(!b)return;const t=$(b.dataset.copy).textContent;
 (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('Copied.'),()=>{const r=document.createRange();r.selectNodeContents($(b.dataset.copy));getSelection().removeAllRanges();getSelection().addRange(r);toast('Select and copy (Ctrl+C).')})});
