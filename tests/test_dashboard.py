@@ -3,6 +3,7 @@ import gzip
 import http.client
 import json
 import threading
+import time
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 
@@ -924,8 +925,10 @@ def test_connect_tab_is_two_steps_without_any_api_key():
     assert "api.anthropic.com" not in page and "sk-ant" not in page
 
 
-def test_ask_the_website_finds_passages_and_answers(site):
+def test_ask_the_website_finds_passages_and_answers(site, monkeypatch):
     port, tmp = site
+    for v in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(v, raising=False)
     ca._LIVE.clear(); ca._ASKED.clear()
     post = lambda path, obj, h=None: _call(port, "POST", path, json.dumps(obj).encode(), h or {**JSON, "Origin": f"http://127.0.0.1:{port}"})
     assert post("/api/knowledge", {"title": "Acme 50K rules", "text": "Daily loss limit is 4 percent.\nMax drawdown 8 percent trailing.\nPayout split 90 percent monthly."})[0] == 200
@@ -1023,3 +1026,52 @@ def test_fundednext_signin_and_read_only_questions(tmp_path, monkeypatch):
 def test_payout_page_defaults_to_the_banks_real_rate():
     page = (__import__("pathlib").Path(__file__).resolve().parents[1] / "dashboard" / "journal.html").read_text(encoding="utf-8")
     assert "const BANK_RATE=90.11" in page and "fx=num('pi')||bankRate()||FXS.auto" in page
+
+
+def test_fundednext_answers_in_unexpected_shapes_do_not_break_the_page(tmp_path):
+    ca._fn_save({"client_id": "c", "access_token": "t", "refresh_token": "r", "expires_at": time.time() + 999}, tmp_path)
+    shapes = ["plain text from FundedNext", {"payouts_data": "none yet"}, {"payouts_data": {"data": ["x", {"amount": 5, "status": "Disbursed"}]}},
+              {"payouts_data": [{"amount": 7}]}, {"data": [{"amount": 9}]}, []]
+    for shape in shapes:
+        def call(tool, args, shape=shape):
+            return {"data": [{"id": 1, "login": 5, "balance": 1, "equity": 1}]} if tool == "get_accounts" else shape
+        status, out = ca.fn_ask("last payout", data_dir=tmp_path, call=call)
+        assert status == 200 and out["blocks"], shape
+        assert not any("object has no attribute" in n for n in out["notes"]), shape
+    status, out = ca.fn_ask("last payout", data_dir=tmp_path, call=lambda t, a: [{"id": 1, "login": 5}] if t == "get_accounts" else "plain text from FundedNext")
+    assert "plain text from FundedNext" in [ln for b in out["blocks"] for ln in b["lines"]]
+
+
+def test_ask_uses_chatgpt_key_when_set_and_includes_fundednext(tmp_path, monkeypatch):
+    for v in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(v, raising=False)
+    ca.knowledge_save({"title": "Acme", "text": "Payout split 90 percent."}, data_dir=tmp_path)
+    assert ca.ask_provider(data_dir=tmp_path) == ("", "")
+    (tmp_path / "anthropic.key").write_text("sk-ant")
+    assert ca.ask_provider(data_dir=tmp_path) == ("anthropic", "sk-ant")
+    (tmp_path / "openai.key").write_text("sk-oai")
+    assert ca.ask_provider(data_dir=tmp_path) == ("openai", "sk-oai")             # ChatGPT key wins
+    seen = []
+    fn = lambda q: (200, {"blocks": [{"title": "Payout history", "lines": ["15 Dec 849.68"]}]})
+    st, out = ca.ask("payout split and history", data_dir=tmp_path, llm=lambda q, p, k: seen.append((p, k)) or "90% [2]", fn=fn)
+    assert out["mode"] == "ai" and out["answer"] == "90% [2]" and seen[0][1] == "sk-oai"
+    assert seen[0][0][0][0] == "FundedNext: Payout history" and any("849.68" in x for _, x in seen[0][0])
+    ca._ASKED.clear()
+    monkeypatch.setattr(ca, "call_openai", lambda q, p, k: "from openai")
+    assert ca.ask("payout split", data_dir=tmp_path)[1]["answer"] == "from openai"   # default model call is OpenAI's
+    ca._ASKED.clear()
+
+
+def test_ai_key_can_be_saved_from_the_page_and_is_never_returned(site, monkeypatch):
+    port, tmp = site
+    for v in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(v, raising=False)
+    post = lambda obj, h=None: _call(port, "POST", "/api/ai/key", json.dumps(obj).encode(), h or JSON)
+    assert post({"provider": "openai", "key": "sk-" + "a" * 30}, {**JSON, "Sec-Fetch-Site": "cross-site"})[0] == 403
+    assert _call(port, "POST", "/api/ai/key", b"{}", {"Content-Type": "application/json"})[0] == 401
+    assert post({"provider": "gemini", "key": "x"})[0] == 400 and post({"provider": "openai", "key": "bad key!"})[0] == 400
+    assert post({"provider": "openai", "key": "sk-" + "a" * 30})[0] == 200
+    assert ca.ask_provider(data_dir=tmp) == ("openai", "sk-" + "a" * 30)
+    st, body = _get(port, "/api/knowledge")
+    assert body["provider"] == "openai" and "sk-aaa" not in json.dumps(body)
+    assert post({"provider": "openai", "key": ""})[0] == 200 and ca.ask_provider(data_dir=tmp) == ("", "")

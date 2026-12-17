@@ -931,6 +931,10 @@ canvas.draw.armed.over { cursor: move; }
   <section class="card"><div class="need"><span id="fnstat">FundedNext: checking...</span><span><button type="button" class="btn" id="fnbtn">Connect FundedNext</button></span></div>
     <p class="mut" id="fnnote">Sign in to FundedNext once (read-only). Then your questions also get FundedNext's own numbers and rules: balance, loss limits, payouts, payout terms and its knowledge base. It cannot request payouts or change anything.</p></section>
   <section class="card"><div id="astat" class="mut"></div>
+    <details style="margin-top:8px"><summary>AI key (ChatGPT or Claude): turns on written answers</summary>
+      <p class="mut">Paste your API key once. It is sent to your own server over HTTPS, saved there, and never shown again. Get a ChatGPT key at platform.openai.com, API keys. The key is a paid account, separate from the ChatGPT app. To remove it, save an empty box. Up to 60 AI answers a day.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><select id="aip"><option value="openai">ChatGPT (OpenAI)</option><option value="anthropic">Claude (Anthropic)</option></select><input id="aik" type="password" autocomplete="off" spellcheck="false" placeholder="sk-..." style="flex:1;min-width:200px"><button type="button" class="btn" id="aisave">Save key</button></div>
+    </details>
     <div id="alog" style="display:flex;flex-direction:column;gap:10px;margin:12px 0;max-height:52vh;overflow:auto"></div>
     <div style="display:flex;gap:8px"><input id="aq2" style="flex:1" placeholder="Ask about your rules, trades, payouts, notes..." autocomplete="off"><button type="button" class="btn" id="asend">Ask</button></div>
     <div class="chips" id="achips2" style="margin-top:8px"><button type="button" class="btn" data-q="How much of my daily loss limit is left?">Daily loss left</button><button type="button" class="btn" data-q="What is my payout split and what fees come off?">Payout fees</button><button type="button" class="btn" data-q="Which trades lost the most?">Biggest losses</button><button type="button" class="btn" data-q="Is news trading allowed on my account?">News rule</button></div>
@@ -1334,18 +1338,21 @@ const r=await jpost('/api/fn/connect',{});if(r.ok&&r.j.url)location.href=r.j.url
 async function drawAsk(){drawFn();try{const d=await (await fetch('/api/knowledge',{cache:'no-store'})).json();KDOCS=d.docs||[];
 for(const r of ruleDocs()){const h=KDOCS.find(x=>x.title===r.title);if(!h||h.text!==r.text)await jpost('/api/knowledge',r)}
 if(ruleDocs().some(r=>!KDOCS.find(x=>x.title===r.title&&x.text===r.text))){KDOCS=(await (await fetch('/api/knowledge',{cache:'no-store'})).json()).docs||[]}
-$('astat').textContent=d.ai?`AI answers on (up to ${d.limit} a day). ${KDOCS.length} documents searched, plus your live accounts, journal, notes and payouts.`:`Search only: no AI key on the server yet, so you get the best matching passages. ${KDOCS.length} documents searched.`;
+$('astat').textContent=d.ai?`AI answers on with ${d.provider==='openai'?'ChatGPT':'Claude'} (up to ${d.limit} a day). ${KDOCS.length} documents searched, plus your live accounts, journal, notes and payouts.`:`Search only: no AI key on the server yet, so you get the best matching passages. ${KDOCS.length} documents searched.`;
 $('klist').innerHTML=KDOCS.map(k=>`<div class="need"><span>${esc(k.title)} <span class="muted small">${k.chars} characters</span></span><button type="button" class="btn" data-del="${esc(k.title)}">Remove</button></div>`).join('')}catch(e){$('astat').textContent='Could not load. Reload the page.'}}
 function bubble(t,who,src){const d=document.createElement('div');d.style.cssText='white-space:pre-wrap;padding:10px 12px;border:1px solid var(--border);border-radius:10px;max-width:92%;'+(who==='me'?'align-self:flex-end;background:var(--surface-2)':'align-self:flex-start');d.textContent=t;
 if(src&&src.length){const s=document.createElement('div');s.className='muted small';s.style.marginTop='6px';s.textContent='From: '+src.join(', ');d.appendChild(s)}$('alog').appendChild(d);$('alog').scrollTop=1e9;return d}
 async function sendAsk(){const q=$('aq2').value.trim();if(!q||askBusy)return;askBusy=true;$('aq2').value='';bubble(q,'me');const w=bubble('Searching...','ai');
-try{const [r,f]=await Promise.all([jpost('/api/ask',{question:q}),FNC?jpost('/api/fn/ask',{question:q}):Promise.resolve(null)]);w.remove();
-if(f&&f.ok){f.j.blocks.forEach(b=>bubble(b.title+NLC+b.lines.join(NLC),'ai',['FundedNext']));(f.j.notes||[]).forEach(n=>bubble(n,'ai'))}
+try{const r=await jpost('/api/ask',{question:q});
+if(r.ok&&r.j.mode==='ai'){w.remove();bubble(r.j.answer,'ai',r.j.sources)}
+else{const f=FNC?await jpost('/api/fn/ask',{question:q}):null;w.remove();
+if(f&&f.ok){f.j.blocks.forEach(b=>bubble(b.title+NLC+b.lines.join(NLC),'ai',['FundedNext']));(f.j.notes||[]).forEach(n=>bubble('Note: '+n,'ai'))}
 else if(f){bubble(f.j.error||'FundedNext failed.','ai');if(/Connect/.test(f.j.error||''))drawFn()}
 const mine=r.ok&&(r.j.mode==='ai'||(r.j.sources||[]).some(x=>/^(Live account|Journal|Recent trades|Payouts|Note on)/.test(x)));
-if(!(f&&f.ok)||mine||!r.ok)bubble(r.ok?r.j.answer:(r.j.error||'Failed'),'ai',r.ok?r.j.sources:null)}catch(e){w.remove();bubble('Could not reach the server.','ai')}askBusy=false}
+if(!(f&&f.ok)||mine||!r.ok)bubble(r.ok?r.j.answer:(r.j.error||'Failed'),'ai',r.ok?r.j.sources:null)}}catch(e){w.remove();bubble('Could not reach the server.','ai')}askBusy=false}
 $('asend').onclick=sendAsk;$('aq2').onkeydown=e=>{if(e.key==='Enter')sendAsk()};
 $('achips2').onclick=e=>{const b=e.target.closest('[data-q]');if(b){$('aq2').value=b.dataset.q;sendAsk()}};
+$('aisave').onclick=async()=>{const key=$('aik').value.trim();const r=await jpost('/api/ai/key',{provider:$('aip').value,key});$('aik').value='';if(r.ok){toast(key?'Key saved. Written answers are on.':'Key removed.');drawAsk()}else toast(r.j.error||'Could not save the key.')};
 $('ksave').onclick=async()=>{const title=$('ktitle').value.trim(),text=$('ktext').value;if(!title){toast('Give it a title.');return}
 const r=await jpost('/api/knowledge',{title,text});if(r.ok){toast(text.trim()?'Saved.':'Removed.');$('ktitle').value='';$('ktext').value='';drawAsk()}else toast(r.j.error||'Could not save.')};
 $('klist').onclick=async e=>{const b=e.target.closest('[data-del]');if(!b)return;const r=await jpost('/api/knowledge',{title:b.dataset.del,text:''});if(r.ok){toast('Removed. Built-in rules come back when you reopen this tab.');drawAsk()}};

@@ -15,6 +15,7 @@ Cloud trading journal (runs on the Oracle Cloud VM).  Python stdlib only.
   POST /api/ask            ask a question: finds the best passages of your rules, trades, notes, payouts and live accounts, then answers
                            with Claude when an API key is set (env ANTHROPIC_API_KEY or file <data>/anthropic.key), else shows the passages
   GET/POST /api/knowledge  list / save a rules document (any prop firm) the assistant can search   (Basic auth, same site for POST)
+  POST /api/ai/key         save (or clear) the ChatGPT / Claude API key the Ask tab uses; never sent back   (page only)
   GET  /api/fn/status      is FundedNext connected?                              (Basic auth)
   POST /api/fn/connect     start the FundedNext sign-in (read-only scope)        (page only) -> {url}
   GET  /oauth/fn/callback  FundedNext sends you back here after you approve      (single-use state)
@@ -555,23 +556,73 @@ def retrieve(question: str, docs: list[tuple[str, str]], k: int = ASK_TOP) -> li
     return [(t, x) for _, t, x in scored[:k]]
 
 
-def ask_key(*, data_dir: Path = DATA) -> str:
-    k = os.getenv("ANTHROPIC_API_KEY", "").strip()
+def _key(env: str, file: str, data_dir: Path) -> str:
+    k = os.getenv(env, "").strip()
     if not k:
         try:
-            k = (data_dir / "anthropic.key").read_text().strip()
+            k = (data_dir / file).read_text().strip()
         except OSError:
             k = ""
     return k
+
+
+def ask_provider(*, data_dir: Path = DATA) -> tuple[str, str]:
+    """-> (provider, key): "openai" if a ChatGPT API key is set (env OPENAI_API_KEY or <data>/openai.key), else "anthropic", else ("", "")."""
+    k = _key("OPENAI_API_KEY", "openai.key", data_dir)
+    if k:
+        return "openai", k
+    k = _key("ANTHROPIC_API_KEY", "anthropic.key", data_dir)
+    return ("anthropic", k) if k else ("", "")
+
+
+KEY_FILES = {"openai": "openai.key", "anthropic": "anthropic.key"}
+
+
+def save_ai_key(body, *, data_dir: Path = DATA) -> tuple[int, dict]:
+    if not isinstance(body, dict) or body.get("provider") not in KEY_FILES:
+        return 400, {"error": "provider must be openai or anthropic"}
+    key = str(body.get("key", "")).strip()
+    path = data_dir / KEY_FILES[body["provider"]]
+    with _LOCK:
+        if not key:
+            path.unlink(missing_ok=True)
+            return 200, {"ok": True, "removed": body["provider"]}
+        if not re.fullmatch(r"[A-Za-z0-9_\-]{20,250}", key):
+            return 400, {"error": "that does not look like an API key"}
+        data_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(key)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    return 200, {"ok": True, "provider": body["provider"]}
+
+
+def ask_key(*, data_dir: Path = DATA) -> str:
+    return ask_provider(data_dir=data_dir)[1]
+
+
+ASK_SYSTEM = ("You are the assistant inside a manual trader's dashboard. Answer ONLY from the numbered CONTEXT. If the answer is not there, say so "
+              "and say what to add. Be brief, use the account currency, cite passages like [2]. Rules can be out of date: mention a checked date "
+              "when the context has one. You cannot trade or change anything; do not tell the user to open or close a specific trade.")
+
+
+def call_openai(question: str, passages: list[tuple[str, str]], key: str, model: str = "") -> str:
+    import urllib.request
+    context = "\n\n".join(f"[{i + 1}] {t}\n{x}" for i, (t, x) in enumerate(passages))
+    body = {"model": model or os.getenv("OPENAI_MODEL", "gpt-4o-mini"), "max_tokens": 700,
+            "messages": [{"role": "system", "content": ASK_SYSTEM}, {"role": "user", "content": f"CONTEXT\n{context}\n\nQUESTION\n{question}"}]}
+    req = urllib.request.Request("https://api.openai.com/v1/chat/completions", json.dumps(body).encode(),
+                                 {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=40) as r:
+        return (json.load(r)["choices"][0]["message"]["content"] or "").strip()
 
 
 def call_claude(question: str, passages: list[tuple[str, str]], key: str) -> str:
     import urllib.request
     context = "\n\n".join(f"[{i + 1}] {t}\n{x}" for i, (t, x) in enumerate(passages))
     body = {"model": ASK_MODEL, "max_tokens": 700,
-            "system": ("You are the assistant inside a manual trader's dashboard. Answer ONLY from the numbered CONTEXT. If the answer is not there, say so "
-                       "and say what to add. Be brief, use the account currency, cite passages like [2]. Rules can be out of date: mention a checked date "
-                       "when the context has one. You cannot trade or change anything; do not tell the user to open or close a specific trade."),
+            "system": ASK_SYSTEM,
             "messages": [{"role": "user", "content": f"CONTEXT\n{context}\n\nQUESTION\n{question}"}]}
     req = urllib.request.Request("https://api.anthropic.com/v1/messages", json.dumps(body).encode(),
                                  {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
@@ -579,13 +630,24 @@ def call_claude(question: str, passages: list[tuple[str, str]], key: str) -> str
         return "".join(b.get("text", "") for b in json.load(r).get("content", []))
 
 
-def ask(question, *, data_dir: Path = DATA, llm=call_claude) -> tuple[int, dict]:
+def ask(question, *, data_dir: Path = DATA, llm=None, fn=None) -> tuple[int, dict]:
     if not isinstance(question, str) or not question.strip():
         return 400, {"error": "ask a question"}
     question = question.strip()[:1000]
     passages = retrieve(question, corpus(data_dir=data_dir))
+    provider, key = ask_provider(data_dir=data_dir)
+    if llm is None:
+        llm = call_openai if provider == "openai" else call_claude
+    if key and fn is None and fn_status(data_dir=data_dir)["connected"]:        # a written answer may use FundedNext's own numbers too
+        fn = lambda q: fn_ask(q, data_dir=data_dir)
+    if key and fn:
+        try:
+            code, got = fn(question)
+            for b in (got.get("blocks") or []) if code == 200 else []:
+                passages.insert(0, (f"FundedNext: {b['title']}", "\n".join(b["lines"])[:2500]))
+        except Exception:
+            pass
     sources = list(dict.fromkeys(t for t, _ in passages))
-    key = ask_key(data_dir=data_dir)
     day = time.strftime("%Y-%m-%d", time.gmtime())
     if key and passages and _ASKED.get(day, 0) < ASK_DAILY_MAX:
         try:
@@ -798,8 +860,17 @@ def _flat(o, prefix="", out=None, limit=45):
     return out
 
 
+def _rows(res, *keys) -> list:
+    """The list of records inside a FundedNext reply, whatever the nesting: {key: {data: [..]}}, {key: [..]}, {data: [..]} or [..]."""
+    cur = res
+    for k in keys + ("data",):
+        if isinstance(cur, dict) and k in cur:
+            cur = cur[k]
+    return cur if isinstance(cur, list) else []
+
+
 def _accounts_block(res) -> tuple[list[dict], dict]:
-    rows = (res or {}).get("data", []) if isinstance(res, dict) else []
+    rows = [a for a in _rows(res) if isinstance(a, dict)]
     lines = [f"{a.get('login')}  {(a.get('plan') or {}).get('title') or a.get('type')}  balance {a.get('balance')}  equity {a.get('equity')}" for a in rows]
     return rows, {"title": "Your FundedNext accounts", "lines": lines or ["No active accounts."]}
 
@@ -817,11 +888,17 @@ def fn_ask(question, *, data_dir: Path = DATA, call=None) -> tuple[int, dict]:
 
     def run(title, tool, args, fmt):
         try:
-            blocks.append({"title": title, "lines": fmt(call(tool, args))})
-        except PermissionError as e:
+            res = call(tool, args)
+        except PermissionError:
             raise
         except Exception as e:
             notes.append(f"{title}: {str(e)[:120]}")
+            return
+        try:
+            lines = fmt(res) if isinstance(res, (dict, list)) else [str(res)[:1500]]
+        except Exception:                                   # an unexpected shape: show what came back instead of failing
+            lines = _flat(res) if isinstance(res, (dict, list)) else [str(res)[:1500]]
+        blocks.append({"title": title, "lines": lines or ["Nothing returned."]})
 
     account = None
     money, state = wants("payout", "withdraw", "split", "paid", "disburs"), wants("balance", "equity", "drawdown", "loss", "limit", "target", "objective", "left", "remaining", "breach", "trading day", "account", "profit")
@@ -837,12 +914,12 @@ def fn_ask(question, *, data_dir: Path = DATA, call=None) -> tuple[int, dict]:
         if money:
             run("Payout history", "get_payout_history_v2", {"tab": "disbursed_payout", "per_page": 10},
                 lambda r: [f"{p.get('disbursed_at') or p.get('requested_at')}  {p.get('payment_method')}  {p.get('amount')}  {p.get('status')}  (account {p.get('login')})"
-                           for p in ((r or {}).get("payouts_data") or {}).get("data", [])] or ["No payouts yet."])
+                           for p in _rows(r, "payouts_data") if isinstance(p, dict)] or ["No payouts yet."])
             if account:
                 run(f"Payout terms for {account.get('login')}", "get_account_payout_terms", {"account_id": int(account["id"])}, _flat)
         if not (money or state) or wants("can i", "allowed", "rule", "how", "what", "why", "when", "?"):
             run("FundedNext knowledge base", "search_knowledge", {"query": q},
-                lambda r: [f"{x.get('article_title')}: {x.get('snippet')}  {x.get('article_url')}" for x in (r or {}).get("results", [])[:4]] or ["Nothing found."])
+                lambda r: [f"{x.get('article_title')}: {x.get('snippet')}  {x.get('article_url')}" for x in _rows(r, "results") if isinstance(x, dict)][:4] or ["Nothing found."])
     except PermissionError as e:
         return 409, {"error": str(e)}
     return 200, {"blocks": blocks, "notes": notes}
@@ -935,7 +1012,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/knowledge":
             docs = knowledge_list(data_dir=DATA)
             return self._json(200, {"docs": [{"id": d["id"], "title": d["title"], "chars": len(d["text"]), "text": d["text"]} for d in docs],
-                                    "ai": bool(ask_key(data_dir=DATA)), "limit": ASK_DAILY_MAX})
+                                    "ai": bool(ask_key(data_dir=DATA)), "provider": ask_provider(data_dir=DATA)[0], "limit": ASK_DAILY_MAX})
         if path == "/api/mcp":
             key = mcp_key()
             return self._json(200, {"key": key, "path": f"/mcp/{key}"} if key else {"error": "no push token set"})
@@ -998,6 +1075,8 @@ class Handler(BaseHTTPRequestHandler):
         path0 = urlsplit(self.path).path
         if path0 == "/api/ask":
             return self._page_post(lambda b: ask((b or {}).get("question") if isinstance(b, dict) else None, data_dir=DATA))
+        if path0 == "/api/ai/key":
+            return self._page_post(lambda b: save_ai_key(b, data_dir=DATA))
         if path0 == "/api/fn/connect":
             return self._page_post(lambda b: fn_connect(self.headers, data_dir=DATA))
         if path0 == "/api/fn/disconnect":
