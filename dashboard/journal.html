@@ -799,6 +799,7 @@ details.fold[open] > summary { margin-bottom: 14px; }
 .tabar .tab { display: inline-flex; align-items: center; flex: 0 0 auto; white-space: nowrap; width: auto; max-width: none; }
 canvas.draw.armed.over { cursor: move; }
 .ta-sel { border: 1px solid var(--accent); border-radius: 8px; padding: 3px 8px; }
+.code{margin:6px 0 14px;padding:10px 12px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;user-select:all}
 </style>
 </head>
 <body>
@@ -818,7 +819,7 @@ canvas.draw.armed.over { cursor: move; }
     <span class="spacer"></span>
     <span class="small muted" id="updated"></span>
   </div>
-  <nav class="nav" id="nav"><button type="button" data-tab="live">Dashboard</button><button type="button" data-tab="journal">Journal</button><button type="button" data-tab="payout">Payout</button><button type="button" data-tab="calc">Calculator</button><button type="button" data-tab="rules">Rules</button></nav>
+  <nav class="nav" id="nav"><button type="button" data-tab="live">Dashboard</button><button type="button" data-tab="journal">Journal</button><button type="button" data-tab="payout">Payout</button><button type="button" data-tab="calc">Calculator</button><button type="button" data-tab="rules">Rules</button><button type="button" data-tab="connect">Connect</button></nav>
 </header>
 
 <main>
@@ -922,6 +923,18 @@ canvas.draw.armed.over { cursor: move; }
   <section class="card"><div id="cmp"></div></section>
   <div id="rlist"></div>
   <p class="mut">Checked 4 Dec 2026 on the firms' own pages (FTMO Challenge terms dated 1 Nov 2026; the separate FTMO Account agreement was not read); FundedNext figures are for your 15K funded account. Rules change, and the firm's dashboard decides.</p>
+</div>
+
+<div id="tab-connect" class="page classic" hidden>
+  <header class="masthead"><div class="orn">Ask Claude</div><h1>Connect</h1></header>
+  <section class="card"><div id="cstat"></div>
+    <p class="mut">Claude connects to a small read-only program on your PC (<b>trading-dashboard</b>). It reads the live accounts, closed trades, journal, payouts, payout estimate and trade planner. It cannot trade, log in or change anything.</p>
+    <div class="need"><span>1. Claude Code (terminal)</span><button type="button" class="btn" data-copy="cc">Copy command</button></div><pre class="code" id="cc"></pre>
+    <div class="need"><span>2. Claude Desktop (add to claude_desktop_config.json)</span><button type="button" class="btn" data-copy="cd">Copy config</button></div><pre class="code" id="cd"></pre>
+    <div class="need"><span>3. ChatGPT (it cannot reach a program on your PC)</span><button type="button" class="btn" id="cgpt">Copy snapshot for ChatGPT</button></div>
+    <p class="mut">ChatGPT only connects to public web servers, so there is no safe direct link. This copies your live accounts, open trades, last 10 closed trades and payout history as text. Paste it into ChatGPT and ask your question. It is a snapshot from this moment and contains no passwords.</p>
+    <p class="mut">Needs the MT5 feed running on the PC for live numbers (it starts by itself when MT5 is open). Install folder: <input id="cpath" class="inp" style="min-width:min(100%,360px)" spellcheck="false"> (saved in this browser). Then ask Claude: "show my live accounts" or "payout estimate".</p>
+  </section>
 </div>
 
 <div id="tab-journal" class="page classic" hidden>
@@ -1033,7 +1046,7 @@ addEventListener('focus',()=>{if(notesOk&&!P.size)loadNotes().then(()=>{fill();i
 </script>
 <script>
 // ---- tabs ----------------------------------------------------------------------------------------------
-const TABS=['live','journal','payout','calc','rules'];let LIVE=[],liveError='',liveGot=false;
+const TABS=['live','journal','payout','calc','rules','connect'];let LIVE=[],liveError='',liveGot=false;
 const num=i=>{const v=parseFloat($(i).value);return Number.isFinite(v)?v:0};
 const cls=v=>v>0?'up':v<0?'dn':'';
 const plain=v=>(v<0?'-':'')+amt(v);
@@ -1044,7 +1057,7 @@ const span=s=>!Number.isFinite(s)||s<0?'-':s<60?Math.floor(s)+'s':s<3600?Math.fl
 const table=(heads,rows,empty)=>`<div class="scroll"><table><thead><tr>${heads.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>Array.isArray(c)?`<td class="${c[1]}">${esc(c[0])}</td>`:`<td>${esc(c)}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${heads.length}">${esc(empty)}</td></tr>`}</tbody></table></div>`;
 function show(tab){if(!TABS.includes(tab))tab='live';if(tab!=='journal'&&$('dlg').open)$('dlg').close();TABS.forEach(t=>$('tab-'+t).hidden=t!==tab);$('jbtn').hidden=tab!=='journal';
 $('nav').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));if(location.hash!=='#'+tab)history.replaceState(null,'','#'+tab);
-if(tab==='payout')fillPayout();if(tab==='calc')fillCalc();if(tab==='rules')drawRules();if(tab==='live')poll();scrollTo(0,0)}
+if(tab==='payout')fillPayout();if(tab==='calc')fillCalc();if(tab==='rules')drawRules();if(tab==='connect')drawConnect();if(tab==='live')poll();scrollTo(0,0)}
 $('nav').onclick=e=>{const b=e.target.closest('[data-tab]');if(b)show(b.dataset.tab)};
 
 // ---- live accounts (sent by the desktop widgets) ---------------------------------------------------------
@@ -1258,6 +1271,23 @@ $('ct').value=(en+side*Math.abs(en-sl)*+b.dataset.k).toFixed(digits());calc()};
 $('cside').addEventListener('click',()=>{const en=num('ce'),tp=num('ct');if(tp&&en&&side*(tp-en)<0)$('ct').value='';stopFromDistance();calc()});
 
 // ---- messages, currency switch, start button -----------------------------------------------------------------
+function drawConnect(){let dir='D:\Downloads\Project\gold-ai-trader';try{dir=localStorage.getItem('dash-mcp-dir')||dir}catch(e){}
+const box=$('cpath');if(document.activeElement!==box)box.value=dir;dir=(box.value||dir).replace(/[\/]+$/,'');
+const py=dir+'\venv\Scripts\python.exe',sc=dir+'\mcp_server\dashboard_mcp.py';
+$('cc').textContent=`claude mcp add trading-dashboard -- "${py}" "${sc}"`;
+$('cd').textContent=JSON.stringify({mcpServers:{'trading-dashboard':{command:py,args:[sc]}}},null,2);
+const n=LIVE.length;$('cstat').innerHTML=`<div class="need"><span>Live data from your PC</span><b class="${n?'up':'dn'}">${n?n+' account'+(n>1?'s':'')+' syncing':'not syncing - open MT5'}</b></div>`}
+$('cpath').oninput=()=>{try{localStorage.setItem('dash-mcp-dir',$('cpath').value.trim())}catch(e){}drawConnect()};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(!b)return;const t=$(b.dataset.copy).textContent;
+(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('Copied.'),()=>{const r=document.createRange();r.selectNodeContents($(b.dataset.copy));getSelection().removeAllRanges();getSelection().addRange(r);toast('Select and copy (Ctrl+C).')})});
+$('cgpt').onclick=()=>{const L=[`Trading snapshot, ${new Date().toISOString().slice(0,16).replace('T',' ')} UTC. Manual trader. Amounts in account currency.`];
+if(!LIVE.length)L.push('No live accounts (MT5 feed not syncing).');
+LIVE.forEach(a=>{L.push('',`Account ${a.firm||''} ${a.login} (${a.server||''}): balance ${a.balance}, equity ${a.equity}, start ${a.initial}, closed today ${a.closed_today}, trades today ${a.trades_today}, trading days ${a.trading_days}`);
+(a.meters||[]).forEach(m=>L.push(`  rule: ${m.name||m.label||''} ${m.text||''}`));(a.alerts||[]).forEach(m=>L.push('  alert: '+(m.text||m.msg||JSON.stringify(m))));
+(a.positions||[]).forEach(p=>L.push(`  open: ${p.type||''} ${p.symbol||''} ${p.volume||''} @ ${p.price_open||''} SL ${p.sl||'-'} TP ${p.tp||'-'} P/L ${p.profit}`));
+(a.history||[]).slice(-10).forEach(h=>L.push(`  closed: ${h.type||''} ${h.symbol||''} ${h.volume||''} net ${h.net??h.profit}`))});
+const m=MONEY||{};if((m.history||[]).length){L.push('','Payouts received:');m.history.forEach(p=>L.push(`  ${p.date} ${p.account} ${p.method} ${p.amount}`))}
+const t=L.join('\n');(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('Snapshot copied. Paste it into ChatGPT.'),()=>toast('Copy blocked by the browser.'))};
 let toastTimer=0;
 function toast(text){const t=$('toast');t.textContent=text;t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.hidden=true,9000)}
 async function fetchRate(){                      // public market rate; nothing about you is sent

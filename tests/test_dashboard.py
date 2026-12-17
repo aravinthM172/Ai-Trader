@@ -882,3 +882,9 @@ def test_closed_trades_from_the_feed_go_into_the_journal(tmp_path):
     (tmp_path / "journal.json").write_text("broken", encoding="utf-8")
     assert ca.record_trades(snap, data_dir=tmp_path) == 0
     assert (tmp_path / "journal.json").read_text(encoding="utf-8") == "broken"
+
+
+def test_connect_tab_gives_claude_setup_commands():
+    page = (__import__("pathlib").Path(__file__).resolve().parents[1] / "dashboard" / "journal.html").read_text(encoding="utf-8")
+    assert 'data-tab="connect"' in page and 'id="tab-connect"' in page
+    assert "claude mcp add trading-dashboard" in page and "mcp_server" in page
