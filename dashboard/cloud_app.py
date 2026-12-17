@@ -630,12 +630,14 @@ def call_claude(question: str, passages: list[tuple[str, str]], key: str) -> str
         return "".join(b.get("text", "") for b in json.load(r).get("content", []))
 
 
-def ask(question, *, data_dir: Path = DATA, llm=None, fn=None) -> tuple[int, dict]:
+def ask(question, *, data_dir: Path = DATA, llm=None, fn=None, use_ai: bool = True) -> tuple[int, dict]:
     if not isinstance(question, str) or not question.strip():
         return 400, {"error": "ask a question"}
     question = question.strip()[:1000]
     passages = retrieve(question, corpus(data_dir=data_dir))
     provider, key = ask_provider(data_dir=data_dir)
+    if not use_ai:
+        key = ""                                                                 # search only: free, no model call
     if llm is None:
         llm = call_openai if provider == "openai" else call_claude
     if key and fn is None and fn_status(data_dir=data_dir)["connected"]:        # a written answer may use FundedNext's own numbers too
@@ -657,7 +659,7 @@ def ask(question, *, data_dir: Path = DATA, llm=None, fn=None) -> tuple[int, dic
             return 200, {"mode": "ai", "answer": ans, "sources": sources}
         except Exception:
             pass                                              # fall back to the passages
-    note = "" if key else "No AI key set: showing the best matching passages. "
+    note = "" if (key or not use_ai) else "No AI key set: showing the best matching passages. "
     if key and _ASKED.get(day, 0) >= ASK_DAILY_MAX:
         note = "Daily AI limit reached: showing passages. "
     text = "\n\n".join(f"{t}:\n{x}" for t, x in passages[:3]) or "Nothing in your data matches that. Add the rules or notes under Ask > Add knowledge."
@@ -1074,7 +1076,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path0 = urlsplit(self.path).path
         if path0 == "/api/ask":
-            return self._page_post(lambda b: ask((b or {}).get("question") if isinstance(b, dict) else None, data_dir=DATA))
+            return self._page_post(lambda b: ask((b or {}).get("question") if isinstance(b, dict) else None, data_dir=DATA,
+                                                 use_ai=not (isinstance(b, dict) and b.get("mode") == "search")))
         if path0 == "/api/ai/key":
             return self._page_post(lambda b: save_ai_key(b, data_dir=DATA))
         if path0 == "/api/fn/connect":

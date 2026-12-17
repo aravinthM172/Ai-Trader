@@ -800,7 +800,7 @@ details.fold[open] > summary { margin-bottom: 14px; }
 canvas.draw.armed.over { cursor: move; }
 .ta-sel { border: 1px solid var(--accent); border-radius: 8px; padding: 3px 8px; }
 .code{margin:6px 0 14px;padding:10px 12px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;user-select:all}
-.steps{margin:4px 0 8px;padding-left:22px;line-height:1.7}.steps li{margin:2px 0}#capp .btn.on{border-color:var(--accent);color:var(--accent)}details.card>summary{cursor:pointer;font-weight:600}
+.steps{margin:4px 0 8px;padding-left:22px;line-height:1.7}.steps li{margin:2px 0}.chips2 .btn.on,#capp .btn.on{border-color:var(--accent);color:var(--accent)}details.card>summary{cursor:pointer;font-weight:600}
 </style>
 </head>
 <body>
@@ -936,8 +936,12 @@ canvas.draw.armed.over { cursor: move; }
       <div style="display:flex;gap:8px;flex-wrap:wrap"><select id="aip"><option value="openai">ChatGPT (OpenAI)</option><option value="anthropic">Claude (Anthropic)</option></select><input id="aik" type="password" autocomplete="off" spellcheck="false" placeholder="sk-..." style="flex:1;min-width:200px"><button type="button" class="btn" id="aisave">Save key</button></div>
     </details>
     <div id="alog" style="display:flex;flex-direction:column;gap:10px;margin:12px 0;max-height:52vh;overflow:auto"></div>
-    <div style="display:flex;gap:8px"><input id="aq2" style="flex:1" placeholder="Ask about your rules, trades, payouts, notes..." autocomplete="off"><button type="button" class="btn" id="asend">Ask</button></div>
-    <div class="chips" id="achips2" style="margin-top:8px"><button type="button" class="btn" data-q="How much of my daily loss limit is left?">Daily loss left</button><button type="button" class="btn" data-q="What is my payout split and what fees come off?">Payout fees</button><button type="button" class="btn" data-q="Which trades lost the most?">Biggest losses</button><button type="button" class="btn" data-q="Is news trading allowed on my account?">News rule</button></div>
+    <div class="chips2" id="amode" style="margin:0 0 8px"><button type="button" class="btn on" data-mode="ai">Answer</button><button type="button" class="btn" data-mode="search">Search only (free)</button><span class="muted small" id="amodeHelp"> AI writes a short answer from your data.</span></div>
+    <div style="display:flex;gap:8px"><input id="aq2" style="flex:1" placeholder="Type a question or a keyword, e.g. payout, news, daily loss..." autocomplete="off"><button type="button" class="btn" id="asend">Go</button></div>
+    <div id="achips2" style="margin-top:10px"><div class="muted small">Tap one:</div>
+      <div class="chips2" style="margin:4px 0"><b class="small">FundedNext</b> <button type="button" class="btn" data-q="How much of my daily loss limit is left?">Loss left</button><button type="button" class="btn" data-q="last payout">Last payout</button><button type="button" class="btn" data-q="payout terms and profit split">Payout terms</button><button type="button" class="btn" data-q="my accounts balance">Balance</button></div>
+      <div class="chips2" style="margin:4px 0"><b class="small">Rules</b> <button type="button" class="btn" data-q="Is news trading allowed?">News trading</button><button type="button" class="btn" data-q="weekend holding and overnight">Weekend</button><button type="button" class="btn" data-q="EA and VPS allowed">EA / VPS</button><button type="button" class="btn" data-q="profit target and minimum trading days">Targets</button></div>
+      <div class="chips2" style="margin:4px 0"><b class="small">My trading</b> <button type="button" class="btn" data-q="Which trades lost the most?">Biggest losses</button><button type="button" class="btn" data-q="my notes and mistakes">Notes</button><button type="button" class="btn" data-q="payouts received">Payouts received</button></div></div>
   </section>
   <section class="card"><div class="need"><span>Add knowledge: rules of any prop firm you buy</span></div>
     <p class="mut">Paste the firm's rules page text (or your own notes). It is stored on your server and searched whenever you ask. Your four built-in rule sets are added automatically. Saving an empty text removes a document.</p>
@@ -956,7 +960,7 @@ canvas.draw.armed.over { cursor: move; }
     <div class="need" style="margin-top:14px"><span><b>Step 1.</b> Copy your private link</span><button type="button" class="btn" data-copy="clink">Copy link</button></div>
     <pre class="code" id="clink">loading...</pre>
     <div class="need" style="margin-top:14px"><span><b>Step 2.</b> Choose your app and follow the 3 steps</span></div>
-    <div class="chips" id="capp" style="margin:6px 0 10px"><button type="button" class="btn on" data-app="claude">Claude app</button><button type="button" class="btn" data-app="chatgpt">ChatGPT</button><button type="button" class="btn" data-app="code">Claude Code</button></div>
+    <div class="chips2" id="capp" style="margin:6px 0 10px"><button type="button" class="btn on" data-app="claude">Claude app</button><button type="button" class="btn" data-app="chatgpt">ChatGPT</button><button type="button" class="btn" data-app="code">Claude Code</button></div>
     <ol class="steps" id="app-claude"><li>Open <b>claude.ai</b>, then <b>Settings</b>, then <b>Connectors</b>.</li><li>Click <b>Add custom connector</b>.</li><li>Paste your link and click <b>Add</b>. Done.</li></ol>
     <ol class="steps" id="app-chatgpt" hidden><li>Open <b>ChatGPT</b>, then <b>Settings</b>, then <b>Connectors</b>, then <b>Advanced</b>. Turn on <b>Developer mode</b>.</li><li>Click <b>Create</b>. Paste your link. Set authentication to <b>None</b>.</li><li>Click <b>Create</b>. Done.</li></ol>
     <div id="app-code" hidden><ol class="steps"><li>Copy this command.</li><li>Paste it in your terminal and press Enter.</li></ol><pre class="code" id="cweb"></pre><button type="button" class="btn" data-copy="cweb">Copy command</button></div>
@@ -1328,7 +1332,7 @@ LIVE.forEach(a=>{L.push('',`Account ${a.firm||''} ${a.login} (${a.server||''}): 
 const m=MONEY||{};if((m.history||[]).length){L.push('','Payouts received:');m.history.forEach(p=>L.push(`  ${p.date} ${p.account} ${p.method} ${p.amount}`))}
 const t=L.join('\n');(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('Snapshot copied. Paste it into ChatGPT.'),()=>toast('Copy blocked by the browser.'))};
 $('capp').onclick=e=>{const b=e.target.closest('[data-app]');if(!b)return;$('capp').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));['claude','chatgpt','code'].forEach(k=>$('app-'+k).hidden=k!==b.dataset.app)};
-const NLC=String.fromCharCode(10);let askBusy=false,KDOCS=[];
+const NLC=String.fromCharCode(10);let askBusy=false,KDOCS=[],SMODE='ai';
 const jpost=(u,o)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)}).then(r=>r.json().then(j=>({ok:r.ok,j})));
 const ruleDocs=()=>['fundednext','ftmo-std','ftmo-swing','fundingpips'].filter(k=>RULES[k]).map(k=>{const r=RULES[k];return{title:r.title+' rules',text:'Source: '+r.source+NLC+'Checked 4 Dec 2026.'+NLC+r.lines.map(x=>x[0]+': '+x[1]).join(NLC)}});
 let FNC=false;
@@ -1343,13 +1347,14 @@ $('klist').innerHTML=KDOCS.map(k=>`<div class="need"><span>${esc(k.title)} <span
 function bubble(t,who,src){const d=document.createElement('div');d.style.cssText='white-space:pre-wrap;padding:10px 12px;border:1px solid var(--border);border-radius:10px;max-width:92%;'+(who==='me'?'align-self:flex-end;background:var(--surface-2)':'align-self:flex-start');d.textContent=t;
 if(src&&src.length){const s=document.createElement('div');s.className='muted small';s.style.marginTop='6px';s.textContent='From: '+src.join(', ');d.appendChild(s)}$('alog').appendChild(d);$('alog').scrollTop=1e9;return d}
 async function sendAsk(){const q=$('aq2').value.trim();if(!q||askBusy)return;askBusy=true;$('aq2').value='';bubble(q,'me');const w=bubble('Searching...','ai');
-try{const r=await jpost('/api/ask',{question:q});
+try{const r=await jpost('/api/ask',{question:q,mode:SMODE});
 if(r.ok&&r.j.mode==='ai'){w.remove();bubble(r.j.answer,'ai',r.j.sources)}
 else{const f=FNC?await jpost('/api/fn/ask',{question:q}):null;w.remove();
 if(f&&f.ok){f.j.blocks.forEach(b=>bubble(b.title+NLC+b.lines.join(NLC),'ai',['FundedNext']));(f.j.notes||[]).forEach(n=>bubble('Note: '+n,'ai'))}
 else if(f){bubble(f.j.error||'FundedNext failed.','ai');if(/Connect/.test(f.j.error||''))drawFn()}
 const mine=r.ok&&(r.j.mode==='ai'||(r.j.sources||[]).some(x=>/^(Live account|Journal|Recent trades|Payouts|Note on)/.test(x)));
 if(!(f&&f.ok)||mine||!r.ok)bubble(r.ok?r.j.answer:(r.j.error||'Failed'),'ai',r.ok?r.j.sources:null)}}catch(e){w.remove();bubble('Could not reach the server.','ai')}askBusy=false}
+$('amode').onclick=e=>{const b=e.target.closest('[data-mode]');if(!b)return;SMODE=b.dataset.mode;$('amode').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));$('amodeHelp').textContent=SMODE==='ai'?' AI writes a short answer from your data.':' Shows the matching passages and FundedNext results. No AI, no cost.'};
 $('asend').onclick=sendAsk;$('aq2').onkeydown=e=>{if(e.key==='Enter')sendAsk()};
 $('achips2').onclick=e=>{const b=e.target.closest('[data-q]');if(b){$('aq2').value=b.dataset.q;sendAsk()}};
 $('aisave').onclick=async()=>{const key=$('aik').value.trim();const r=await jpost('/api/ai/key',{provider:$('aip').value,key});$('aik').value='';if(r.ok){toast(key?'Key saved. Written answers are on.':'Key removed.');drawAsk()}else toast(r.j.error||'Could not save the key.')};

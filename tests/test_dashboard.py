@@ -1075,3 +1075,16 @@ def test_ai_key_can_be_saved_from_the_page_and_is_never_returned(site, monkeypat
     st, body = _get(port, "/api/knowledge")
     assert body["provider"] == "openai" and "sk-aaa" not in json.dumps(body)
     assert post({"provider": "openai", "key": ""})[0] == 200 and ca.ask_provider(data_dir=tmp) == ("", "")
+
+
+def test_search_only_mode_never_calls_the_model(tmp_path, monkeypatch):
+    for v in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(v, raising=False)
+    ca.knowledge_save({"title": "Acme", "text": "Payout split 90 percent."}, data_dir=tmp_path)
+    (tmp_path / "openai.key").write_text("sk-" + "a" * 30)
+    calls = []
+    st, out = ca.ask("payout split", data_dir=tmp_path, llm=lambda *a: calls.append(a) or "x", use_ai=False)
+    assert out["mode"] == "search" and "90 percent" in out["answer"] and not calls and not out["answer"].startswith("No AI key")
+    st, out = ca.ask("payout split", data_dir=tmp_path, llm=lambda *a: calls.append(a) or "x")
+    assert out["mode"] == "ai" and len(calls) == 1
+    ca._ASKED.clear()
