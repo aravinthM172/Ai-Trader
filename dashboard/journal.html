@@ -800,6 +800,7 @@ details.fold[open] > summary { margin-bottom: 14px; }
 canvas.draw.armed.over { cursor: move; }
 .ta-sel { border: 1px solid var(--accent); border-radius: 8px; padding: 3px 8px; }
 .code{margin:6px 0 14px;padding:10px 12px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;user-select:all}
+.steps{margin:4px 0 8px;padding-left:22px;line-height:1.7}.steps li{margin:2px 0}#capp .btn.on{border-color:var(--accent);color:var(--accent)}details.card>summary{cursor:pointer;font-weight:600}
 </style>
 </head>
 <body>
@@ -942,24 +943,26 @@ canvas.draw.armed.over { cursor: move; }
 </div>
 
 <div id="tab-connect" class="page classic" hidden>
-  <header class="masthead"><div class="orn">Ask Claude</div><h1>Connect</h1></header>
-  <section class="card"><div class="need"><span>Ask AI about your trading</span></div>
-    <textarea id="aq" rows="3" style="width:100%" placeholder="Ask anything: how am I doing today, what is my payout, can I risk 0.5% on gold..."></textarea>
-    <div class="chips" id="achips" style="margin:8px 0"><button type="button" class="btn" data-q="Use my trading-dashboard connector. Show my live accounts, open trades and how close I am to each rule limit today.">Today's risk</button><button type="button" class="btn" data-q="Use my trading-dashboard connector. What would I receive if I withdrew my available profit now, in dollars and rupees?">Payout now</button><button type="button" class="btn" data-q="I am buying a new prop firm account. I will paste its name and rules page. Extract: account size, profit target, daily loss, max loss, profit split, payout cycle and fees, news and weekend rules, and whether EAs or VPS are allowed. Then tell me how to add it to my dashboard Rules, Payout and Calculator, and what lot size fits a 0.5% risk. Ask me for the firm name and link first.">Add a new prop</button><button type="button" class="btn" data-q="Use my trading-dashboard connector. Review my last 20 closed trades and tell me my biggest mistakes and one rule to fix them.">Review my trades</button></div>
-    <div class="need"><span>Open with your question filled in</span><span><button type="button" class="btn" id="aclaude">Ask Claude</button> <button type="button" class="btn" id="agpt">Ask ChatGPT</button></span></div>
-    <p class="mut">The AI answers in Claude or ChatGPT, not on this page, so no AI key or cost is stored here. For it to see your accounts, connect your link once (below). If the question does not appear, it is copied: just paste it.</p>
+  <header class="masthead"><div class="orn">Optional</div><h1>Connect</h1></header>
+  <section class="card">
+    <p class="mut" style="margin:0 0 4px">Want to chat on this website? Use the <b>Ask</b> tab, nothing to set up. This page is only for using your own <b>Claude</b> or <b>ChatGPT</b> app with your trading data.</p>
     <div id="cstat"></div>
-    <div class="need"><span>Easy way: your link (works from any device)</span><button type="button" class="btn" data-copy="clink">Copy link</button></div><pre class="code" id="clink">loading...</pre>
-    <div class="need"><span>Your key (the last part of the link)</span><button type="button" class="btn" data-copy="ckey">Copy key</button></div><pre class="code" id="ckey"></pre>
-    <div class="need"><span>Claude Code: paste and run</span><button type="button" class="btn" data-copy="cweb">Copy command</button></div><pre class="code" id="cweb"></pre>
-    <p class="mut"><b>Claude app / claude.ai:</b> Settings, Connectors, Add custom connector, paste the link. <b>ChatGPT:</b> Settings, Connectors, Advanced, turn on Developer mode, Create, paste the link, set authentication to None. Anyone with the link can read your accounts, so keep it private. It is read-only: it cannot trade or change anything.</p>
-    <p class="mut">Or the local way, where Claude connects to a small read-only program on your PC (<b>trading-dashboard</b>). It reads the live accounts, closed trades, journal, payouts, payout estimate and trade planner. It cannot trade, log in or change anything.</p>
-    <div class="need"><span>Local 1. Claude Code (terminal)</span><button type="button" class="btn" data-copy="cc">Copy command</button></div><pre class="code" id="cc"></pre>
-    <div class="need"><span>Local 2. Claude Desktop (add to claude_desktop_config.json)</span><button type="button" class="btn" data-copy="cd">Copy config</button></div><pre class="code" id="cd"></pre>
-    <div class="need"><span>No connector: ChatGPT snapshot</span><button type="button" class="btn" id="cgpt">Copy snapshot for ChatGPT</button></div>
-    <p class="mut">This copies your live accounts, open trades, last 10 closed trades and payout history as text. Paste it into ChatGPT and ask your question. It is a snapshot from this moment and contains no passwords.</p>
-    <p class="mut">Needs the MT5 feed running on the PC for live numbers (it starts by itself when MT5 is open). Install folder: <input id="cpath" class="inp" style="min-width:min(100%,360px)" spellcheck="false"> (saved in this browser). Then ask Claude: "show my live accounts" or "payout estimate".</p>
+    <div class="need" style="margin-top:14px"><span><b>Step 1.</b> Copy your private link</span><button type="button" class="btn" data-copy="clink">Copy link</button></div>
+    <pre class="code" id="clink">loading...</pre>
+    <div class="need" style="margin-top:14px"><span><b>Step 2.</b> Choose your app and follow the 3 steps</span></div>
+    <div class="chips" id="capp" style="margin:6px 0 10px"><button type="button" class="btn on" data-app="claude">Claude app</button><button type="button" class="btn" data-app="chatgpt">ChatGPT</button><button type="button" class="btn" data-app="code">Claude Code</button></div>
+    <ol class="steps" id="app-claude"><li>Open <b>claude.ai</b>, then <b>Settings</b>, then <b>Connectors</b>.</li><li>Click <b>Add custom connector</b>.</li><li>Paste your link and click <b>Add</b>. Done.</li></ol>
+    <ol class="steps" id="app-chatgpt" hidden><li>Open <b>ChatGPT</b>, then <b>Settings</b>, then <b>Connectors</b>, then <b>Advanced</b>. Turn on <b>Developer mode</b>.</li><li>Click <b>Create</b>. Paste your link. Set authentication to <b>None</b>.</li><li>Click <b>Create</b>. Done.</li></ol>
+    <div id="app-code" hidden><ol class="steps"><li>Copy this command.</li><li>Paste it in your terminal and press Enter.</li></ol><pre class="code" id="cweb"></pre><button type="button" class="btn" data-copy="cweb">Copy command</button></div>
+    <p class="mut">Then ask it: <i>"show my live accounts"</i>. Anyone with your link can read your accounts, so keep it private. It can only read: it cannot trade or change anything.</p>
   </section>
+  <details class="card"><summary>Advanced</summary>
+    <div class="need"><span>Your key (the last part of the link)</span><button type="button" class="btn" data-copy="ckey">Copy key</button></div><pre class="code" id="ckey"></pre>
+    <div class="need"><span>Run on this PC instead: Claude Code command</span><button type="button" class="btn" data-copy="cc">Copy</button></div><pre class="code" id="cc"></pre>
+    <div class="need"><span>Run on this PC instead: Claude Desktop config</span><button type="button" class="btn" data-copy="cd">Copy</button></div><pre class="code" id="cd"></pre>
+    <p class="mut">Folder of this project on your PC: <input id="cpath" spellcheck="false" style="min-width:min(100%,360px)"> (saved in this browser)</p>
+    <div class="need"><span>No connector: copy a text snapshot of your accounts to paste into any AI</span><button type="button" class="btn" id="cgpt">Copy snapshot</button></div>
+  </details>
 </div>
 
 <div id="tab-journal" class="page classic" hidden>
@@ -1296,13 +1299,15 @@ $('ct').value=(en+side*Math.abs(en-sl)*+b.dataset.k).toFixed(digits());calc()};
 $('cside').addEventListener('click',()=>{const en=num('ce'),tp=num('ct');if(tp&&en&&side*(tp-en)<0)$('ct').value='';stopFromDistance();calc()});
 
 // ---- messages, currency switch, start button -----------------------------------------------------------------
+function connStat(){const n=LIVE.length;$('cstat').innerHTML=`<div class="need"><span>Live data from your PC</span><b class="${n?'up':'dn'}">${n?n+' account'+(n>1?'s':'')+' syncing':'not syncing - open MT5'}</b></div>`}
+setInterval(()=>{if(!$('tab-connect').hidden)connStat()},2000);
 function drawConnect(){const B=String.fromCharCode(92);let dir='D:'+B+'Downloads'+B+'Project'+B+'gold-ai-trader';try{dir=localStorage.getItem('dash-mcp-dir')||dir}catch(e){}
 const box=$('cpath');if(document.activeElement!==box)box.value=dir;dir=(box.value||dir).trim();while(dir.length>3&&(dir.endsWith(B)||dir.endsWith('/')))dir=dir.slice(0,-1);
 const py=dir+B+'venv'+B+'Scripts'+B+'python.exe',sc=dir+B+'mcp_server'+B+'dashboard_mcp.py';
 $('cc').textContent='claude mcp add trading-dashboard -- "'+py+'" "'+sc+'"';
 $('cd').textContent=JSON.stringify({mcpServers:{'trading-dashboard':{command:py,args:[sc]}}},null,2);
-const n=LIVE.length;fetch('/api/mcp',{cache:'no-store'}).then(r=>r.json()).then(d=>{const u=d.path?location.origin+d.path:'';$('clink').textContent=u||(d.error||'not available');$('ckey').textContent=d.key||'';$('cweb').textContent=u?`claude mcp add --transport http trading-dashboard ${u}`:''}).catch(()=>{$('clink').textContent='could not load the link'});
-$('cstat').innerHTML=`<div class="need"><span>Live data from your PC</span><b class="${n?'up':'dn'}">${n?n+' account'+(n>1?'s':'')+' syncing':'not syncing - open MT5'}</b></div>`}
+fetch('/api/mcp',{cache:'no-store'}).then(r=>r.json()).then(d=>{const u=d.path?location.origin+d.path:'';$('clink').textContent=u||(d.error||'not available');$('ckey').textContent=d.key||'';$('cweb').textContent=u?`claude mcp add --transport http trading-dashboard ${u}`:''}).catch(()=>{$('clink').textContent='could not load the link'});
+connStat()}
 $('cpath').oninput=()=>{try{localStorage.setItem('dash-mcp-dir',$('cpath').value.trim())}catch(e){}drawConnect()};
 document.addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(!b)return;const t=$(b.dataset.copy).textContent;
 (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('Copied.'),()=>{const r=document.createRange();r.selectNodeContents($(b.dataset.copy));getSelection().removeAllRanges();getSelection().addRange(r);toast('Select and copy (Ctrl+C).')})});
@@ -1314,12 +1319,7 @@ LIVE.forEach(a=>{L.push('',`Account ${a.firm||''} ${a.login} (${a.server||''}): 
 (a.history||[]).slice(-10).forEach(h=>L.push(`  closed: ${h.type||''} ${h.symbol||''} ${h.volume||''} net ${h.net??h.profit}`))});
 const m=MONEY||{};if((m.history||[]).length){L.push('','Payouts received:');m.history.forEach(p=>L.push(`  ${p.date} ${p.account} ${p.method} ${p.amount}`))}
 const t=L.join('\n');(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('Snapshot copied. Paste it into ChatGPT.'),()=>toast('Copy blocked by the browser.'))};
-(()=>{const q=()=>$('aq').value.trim();
-const go=(url,name)=>{const t=q();if(!t){toast('Type a question first.');return}
-try{navigator.clipboard&&navigator.clipboard.writeText(t)}catch(e){}
-window.open(url+encodeURIComponent(t),'_blank','noopener');toast('Opening '+name+'. Your question is also copied: paste it if the box is empty.')};
-$('aclaude').onclick=()=>go('https://claude.ai/new?q=','Claude');$('agpt').onclick=()=>go('https://chatgpt.com/?q=','ChatGPT');
-$('achips').onclick=e=>{const b=e.target.closest('[data-q]');if(b){$('aq').value=b.dataset.q;$('aq').focus()}}})();
+$('capp').onclick=e=>{const b=e.target.closest('[data-app]');if(!b)return;$('capp').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));['claude','chatgpt','code'].forEach(k=>$('app-'+k).hidden=k!==b.dataset.app)};
 const NLC=String.fromCharCode(10);let askBusy=false,KDOCS=[];
 const jpost=(u,o)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)}).then(r=>r.json().then(j=>({ok:r.ok,j})));
 const ruleDocs=()=>['fundednext','ftmo-std','ftmo-swing','fundingpips'].filter(k=>RULES[k]).map(k=>{const r=RULES[k];return{title:r.title+' rules',text:'Source: '+r.source+NLC+'Checked 4 Dec 2026.'+NLC+r.lines.map(x=>x[0]+': '+x[1]).join(NLC)}});

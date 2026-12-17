@@ -915,9 +915,9 @@ def test_remote_mcp_needs_the_key_and_is_read_only(site):
     ca._LIVE.clear()
 
 
-def test_connect_tab_has_ask_ai_buttons_without_any_api_key():
+def test_connect_tab_is_two_steps_without_any_api_key():
     page = (__import__("pathlib").Path(__file__).resolve().parents[1] / "dashboard" / "journal.html").read_text(encoding="utf-8")
-    assert "claude.ai/new?q=" in page and "chatgpt.com/?q=" in page
+    assert 'id="capp"' in page and "Add custom connector" in page and "Developer mode" in page
     assert "api.anthropic.com" not in page and "sk-ant" not in page
 
 
