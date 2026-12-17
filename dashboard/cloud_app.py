@@ -15,6 +15,11 @@ Cloud trading journal (runs on the Oracle Cloud VM).  Python stdlib only.
   POST /api/ask            ask a question: finds the best passages of your rules, trades, notes, payouts and live accounts, then answers
                            with Claude when an API key is set (env ANTHROPIC_API_KEY or file <data>/anthropic.key), else shows the passages
   GET/POST /api/knowledge  list / save a rules document (any prop firm) the assistant can search   (Basic auth, same site for POST)
+  GET  /api/fn/status      is FundedNext connected?                              (Basic auth)
+  POST /api/fn/connect     start the FundedNext sign-in (read-only scope)        (page only) -> {url}
+  GET  /oauth/fn/callback  FundedNext sends you back here after you approve      (single-use state)
+  POST /api/fn/ask         question -> FundedNext's own tools and knowledge base, no AI model   (page only)
+  POST /api/fn/disconnect  forget the FundedNext token                            (page only)
   GET  /api/mcp            the link and key to paste, built for the Connect tab   (Basic auth)
   GET  /healthz            liveness                          (no auth, no data)
 
@@ -597,6 +602,252 @@ def ask(question, *, data_dir: Path = DATA, llm=call_claude) -> tuple[int, dict]
     return 200, {"mode": "search", "answer": note + text, "sources": sources}
 
 
+# ---------- FundedNext MCP from the website itself (OAuth sign-in, read-only tools, no AI model) ----------
+FN_BASE = "https://mcp.fundednext.com"
+FN_SCOPE = "mcp:read"
+FN_TOOLS = {"search_knowledge", "get_accounts", "get_account_overview", "get_account_payout_terms", "get_payout_history_v2",
+            "get_trading_overview", "get_payout_withdrawal_history"}          # read tools only; nothing that requests, pays or changes
+_FN_STATE: dict = {}                                                         # oauth state -> (verifier, redirect_uri, time)
+_FN_SESSION: dict = {}
+
+
+def fn_http(url: str, body: bytes | None = None, headers: dict | None = None, method: str | None = None) -> tuple[int, dict, str]:
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url, body, headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read().decode("utf-8", "replace")
+
+
+def _fn_file(data_dir: Path = DATA) -> Path:
+    return data_dir / "fn_oauth.json"
+
+
+def _fn_load(data_dir: Path = DATA) -> dict:
+    d = _read_json(_fn_file(data_dir), {})
+    return d if isinstance(d, dict) else {}
+
+
+def _fn_save(d: dict, data_dir: Path = DATA) -> None:
+    with _LOCK:
+        _write_json(_fn_file(data_dir), d)
+        try:
+            os.chmod(_fn_file(data_dir), 0o600)
+        except OSError:
+            pass
+
+
+def fn_redirect(headers) -> str:
+    host = headers.get("Host") or ""
+    local = host.startswith(("127.0.0.1", "localhost"))
+    proto = "http" if local else (headers.get("X-Forwarded-Proto") or "https")
+    return f"{proto}://{host}/oauth/fn/callback"
+
+
+def fn_status(*, data_dir: Path = DATA) -> dict:
+    d = _fn_load(data_dir)
+    return {"connected": bool(d.get("access_token")), "scope": FN_SCOPE}
+
+
+def fn_connect(headers, *, data_dir: Path = DATA) -> tuple[int, dict]:
+    import base64 as b64
+    import hashlib
+    import secrets
+    from urllib.parse import urlencode
+    redirect = fn_redirect(headers)
+    st, _, txt = fn_http(f"{FN_BASE}/.well-known/oauth-authorization-server")
+    if st != 200:
+        return 502, {"error": "FundedNext sign-in is not reachable"}
+    meta = json.loads(txt)
+    d = _fn_load(data_dir)
+    if d.get("redirect") != redirect or not d.get("client_id"):
+        st, _, txt = fn_http(meta["registration_endpoint"], json.dumps({
+            "client_name": "My Trading Dashboard (read-only)", "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"], "token_endpoint_auth_method": "none", "scope": FN_SCOPE}).encode(), {"Content-Type": "application/json"})
+        if st not in (200, 201):
+            return 502, {"error": "FundedNext did not accept the connection request"}
+        d = {**d, "client_id": json.loads(txt)["client_id"], "redirect": redirect}
+        _fn_save(d, data_dir)
+    verifier = secrets.token_urlsafe(48)
+    challenge = b64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    state = secrets.token_urlsafe(24)
+    now = time.time()
+    for k in [k for k, v in _FN_STATE.items() if now - v[2] > 600]:
+        del _FN_STATE[k]
+    _FN_STATE[state] = (verifier, redirect, now)
+    q = urlencode({"response_type": "code", "client_id": d["client_id"], "redirect_uri": redirect, "scope": FN_SCOPE, "state": state,
+                   "code_challenge": challenge, "code_challenge_method": "S256"})
+    return 200, {"url": f"{meta['authorization_endpoint']}?{q}"}
+
+
+def _fn_token_request(form: dict) -> dict | None:
+    from urllib.parse import urlencode
+    st, _, txt = fn_http(f"{FN_BASE}/oauth/token", urlencode(form).encode(), {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+    if st != 200:
+        return None
+    try:
+        t = json.loads(txt)
+    except ValueError:
+        return None
+    return t if t.get("access_token") else None
+
+
+def fn_callback(query: dict, *, data_dir: Path = DATA) -> tuple[bool, str]:
+    state, code = (query.get("state") or [""])[0], (query.get("code") or [""])[0]
+    held = _FN_STATE.pop(state, None)
+    if not held or not code or time.time() - held[2] > 600:
+        return False, "This sign-in link has expired or was not started here. Start again from the Ask tab."
+    d = _fn_load(data_dir)
+    t = _fn_token_request({"grant_type": "authorization_code", "code": code, "redirect_uri": held[1], "client_id": d.get("client_id", ""), "code_verifier": held[0]})
+    if not t:
+        return False, "FundedNext did not give an access token."
+    _fn_save({**d, "access_token": t["access_token"], "refresh_token": t.get("refresh_token", ""),
+              "expires_at": time.time() + float(t.get("expires_in") or 3600) - 60}, data_dir)
+    _FN_SESSION.clear()
+    return True, ""
+
+
+def fn_disconnect(*, data_dir: Path = DATA) -> tuple[int, dict]:
+    d = _fn_load(data_dir)
+    for k in ("access_token", "refresh_token", "expires_at"):
+        d.pop(k, None)
+    _fn_save(d, data_dir)
+    _FN_SESSION.clear()
+    return 200, {"ok": True}
+
+
+def _fn_token(data_dir: Path) -> str:
+    d = _fn_load(data_dir)
+    if not d.get("access_token"):
+        raise PermissionError("not connected")
+    if time.time() >= float(d.get("expires_at") or 0) and d.get("refresh_token"):
+        t = _fn_token_request({"grant_type": "refresh_token", "refresh_token": d["refresh_token"], "client_id": d.get("client_id", "")})
+        if not t:
+            raise PermissionError("FundedNext sign-in expired: connect again")
+        d = {**d, "access_token": t["access_token"], "refresh_token": t.get("refresh_token", d["refresh_token"]),
+             "expires_at": time.time() + float(t.get("expires_in") or 3600) - 60}
+        _fn_save(d, data_dir)
+    return d["access_token"]
+
+
+def _fn_rpc(token: str, method: str, params: dict | None, mid: int | None, session: str = "") -> tuple[dict | None, str]:
+    msg = {"jsonrpc": "2.0", "method": method, **({"params": params} if params is not None else {}), **({"id": mid} if mid is not None else {})}
+    h = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}
+    if session:
+        h["Mcp-Session-Id"] = session
+    st, hd, txt = fn_http(f"{FN_BASE}/mcp", json.dumps(msg).encode(), h)
+    if st == 401:
+        raise PermissionError("FundedNext sign-in expired: connect again")
+    if st >= 400:
+        raise RuntimeError(f"FundedNext answered {st}")
+    sid = hd.get("mcp-session-id", session)
+    if mid is None or not txt.strip():
+        return None, sid
+    if "data:" in txt and not txt.lstrip().startswith("{"):
+        lines = [ln[5:].strip() for ln in txt.splitlines() if ln.startswith("data:")]
+        for ln in reversed(lines):
+            try:
+                j = json.loads(ln)
+            except ValueError:
+                continue
+            if j.get("id") == mid:
+                return j, sid
+        raise RuntimeError("no answer from FundedNext")
+    return json.loads(txt), sid
+
+
+def fn_call(tool: str, args: dict, *, data_dir: Path = DATA):
+    if tool not in FN_TOOLS:
+        raise PermissionError("that FundedNext tool is not allowed here")
+    token = _fn_token(data_dir)
+    _, sid = _fn_rpc(token, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "trading-dashboard", "version": "1"}}, 1)
+    _fn_rpc(token, "notifications/initialized", None, None, sid)
+    out, _ = _fn_rpc(token, "tools/call", {"name": tool, "arguments": args}, 2, sid)
+    if not out or "error" in out:
+        raise RuntimeError((out or {}).get("error", {}).get("message", "FundedNext error"))
+    res = out.get("result") or {}
+    text = "".join(c.get("text", "") for c in res.get("content", []) if isinstance(c, dict))
+    if res.get("isError"):
+        raise RuntimeError(text[:200] or "FundedNext error")
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+_SKIP = re.compile(r"(icon|url|signature|created_at|updated_at|deleted_at|description|_id$|^id$|links|first_page|last_page|next_page|prev_page|path)", re.I)
+
+
+def _flat(o, prefix="", out=None, limit=45):
+    out = [] if out is None else out
+    if len(out) >= limit:
+        return out
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if _SKIP.search(str(k)) or v in (None, "", [], {}):
+                continue
+            _flat(v, f"{prefix}{k}.", out, limit)
+    elif isinstance(o, list):
+        for i, v in enumerate(o[:12]):
+            _flat(v, f"{prefix}{i + 1}.", out, limit)
+    elif len(out) < limit:
+        out.append(f"{prefix.rstrip('.').replace('_', ' ')}: {o}")
+    return out
+
+
+def _accounts_block(res) -> tuple[list[dict], dict]:
+    rows = (res or {}).get("data", []) if isinstance(res, dict) else []
+    lines = [f"{a.get('login')}  {(a.get('plan') or {}).get('title') or a.get('type')}  balance {a.get('balance')}  equity {a.get('equity')}" for a in rows]
+    return rows, {"title": "Your FundedNext accounts", "lines": lines or ["No active accounts."]}
+
+
+def fn_ask(question, *, data_dir: Path = DATA, call=None) -> tuple[int, dict]:
+    if not isinstance(question, str) or not question.strip():
+        return 400, {"error": "ask a question"}
+    if not fn_status(data_dir=data_dir)["connected"]:
+        return 409, {"error": "Connect FundedNext first."}
+    call = call or (lambda t, a: fn_call(t, a, data_dir=data_dir))
+    q = question.strip()[:500]
+    low = q.lower()
+    wants = lambda *w: any(x in low for x in w)
+    blocks, notes = [], []
+
+    def run(title, tool, args, fmt):
+        try:
+            blocks.append({"title": title, "lines": fmt(call(tool, args))})
+        except PermissionError as e:
+            raise
+        except Exception as e:
+            notes.append(f"{title}: {str(e)[:120]}")
+
+    account = None
+    money, state = wants("payout", "withdraw", "split", "paid", "disburs"), wants("balance", "equity", "drawdown", "loss", "limit", "target", "objective", "left", "remaining", "breach", "trading day", "account", "profit")
+    try:
+        if money or state or wants("account"):
+            rows, blk = _accounts_block(call("get_accounts", {"type": "active", "tab": "forex"}))
+            if wants("accounts", "list"):
+                blocks.append(blk)
+            digits = re.findall(r"\d{5,}", q)
+            account = next((a for a in rows if str(a.get("login")) in digits), rows[0] if rows else None)
+        if state and account:
+            run(f"Account {account.get('login')}: limits and progress", "get_account_overview", {"account_id": int(account["id"])}, _flat)
+        if money:
+            run("Payout history", "get_payout_history_v2", {"tab": "disbursed_payout", "per_page": 10},
+                lambda r: [f"{p.get('disbursed_at') or p.get('requested_at')}  {p.get('payment_method')}  {p.get('amount')}  {p.get('status')}  (account {p.get('login')})"
+                           for p in ((r or {}).get("payouts_data") or {}).get("data", [])] or ["No payouts yet."])
+            if account:
+                run(f"Payout terms for {account.get('login')}", "get_account_payout_terms", {"account_id": int(account["id"])}, _flat)
+        if not (money or state) or wants("can i", "allowed", "rule", "how", "what", "why", "when", "?"):
+            run("FundedNext knowledge base", "search_knowledge", {"query": q},
+                lambda r: [f"{x.get('article_title')}: {x.get('snippet')}  {x.get('article_url')}" for x in (r or {}).get("results", [])[:4]] or ["Nothing found."])
+    except PermissionError as e:
+        return 409, {"error": str(e)}
+    return 200, {"blocks": blocks, "notes": notes}
+
+
 def unzip(raw: bytes, limit: int = MAX_UNPACKED) -> bytes:
     d = zlib.decompressobj(16 + zlib.MAX_WBITS)
     out = d.decompress(raw, limit + 1)
@@ -662,6 +913,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/healthz":
             return self._send(200, b'{"ok":true}')
+        if urlsplit(self.path).path == "/oauth/fn/callback":                 # FundedNext sends the browser back here (single-use state)
+            from urllib.parse import parse_qs
+            ok, why = fn_callback(parse_qs(urlsplit(self.path).query), data_dir=DATA)
+            if ok:
+                return self._send(302, b"", "text/plain", {"Location": "/journal#ask"})
+            return self._send(400, f"<!doctype html><meta charset=utf-8><body style='font:16px system-ui;max-width:560px;margin:12vh auto'><p>{why}</p><p><a href='/journal#ask'>Back to the dashboard</a></p>".encode(), "text/html; charset=utf-8")
         if self.path.split("?")[0].startswith("/mcp"):
             given = urlsplit(self.path).path[len("/mcp/"):]
             if "text/html" in (self.headers.get("Accept") or "") and given and mcp_key_ok(given):
@@ -673,6 +930,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._auth():
             return
         path = urlsplit(self.path).path
+        if path == "/api/fn/status":
+            return self._json(200, fn_status(data_dir=DATA))
         if path == "/api/knowledge":
             docs = knowledge_list(data_dir=DATA)
             return self._json(200, {"docs": [{"id": d["id"], "title": d["title"], "chars": len(d["text"]), "text": d["text"]} for d in docs],
@@ -739,6 +998,12 @@ class Handler(BaseHTTPRequestHandler):
         path0 = urlsplit(self.path).path
         if path0 == "/api/ask":
             return self._page_post(lambda b: ask((b or {}).get("question") if isinstance(b, dict) else None, data_dir=DATA))
+        if path0 == "/api/fn/connect":
+            return self._page_post(lambda b: fn_connect(self.headers, data_dir=DATA))
+        if path0 == "/api/fn/disconnect":
+            return self._page_post(lambda b: fn_disconnect(data_dir=DATA))
+        if path0 == "/api/fn/ask":
+            return self._page_post(lambda b: fn_ask((b or {}).get("question") if isinstance(b, dict) else None, data_dir=DATA))
         if path0 == "/api/knowledge":
             return self._page_post(lambda b: knowledge_save(b, data_dir=DATA))
         if urlsplit(self.path).path == "/mcp" or urlsplit(self.path).path.startswith("/mcp/"):

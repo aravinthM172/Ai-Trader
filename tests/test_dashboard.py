@@ -948,3 +948,73 @@ def test_ask_the_website_finds_passages_and_answers(site):
     assert post("/api/knowledge", {"title": "Other firm", "text": ""})[0] == 200               # empty text removes it
     assert [d["title"] for d in ca.knowledge_list(data_dir=tmp)] == ["Acme 50K rules"]
     ca._ASKED.clear()
+
+
+class _FakeFN:
+    """Pretends to be mcp.fundednext.com: sign-in endpoints and a tiny MCP server."""
+    def __init__(self):
+        self.calls, self.tokens, self.expired = [], 0, False
+
+    def __call__(self, url, body=None, headers=None, method=None):
+        headers = headers or {}
+        self.calls.append(url)
+        if url.endswith("/.well-known/oauth-authorization-server"):
+            return 200, {}, json.dumps({"authorization_endpoint": "https://fn.test/oauth/authorize", "registration_endpoint": "https://fn.test/oauth/register"})
+        if url == "https://fn.test/oauth/register":
+            assert json.loads(body)["scope"] == "mcp:read"
+            return 201, {}, json.dumps({"client_id": "cid-1"})
+        if url.endswith("/oauth/token"):
+            from urllib.parse import parse_qs
+            f = {k: v[0] for k, v in parse_qs(body.decode()).items()}
+            self.tokens += 1
+            if f["grant_type"] == "authorization_code":
+                assert f["code"] == "the-code" and f["code_verifier"] and f["client_id"] == "cid-1"
+            return 200, {}, json.dumps({"access_token": f"tok{self.tokens}", "refresh_token": "ref", "expires_in": 3600})
+        assert url.endswith("/mcp")
+        if self.expired and headers.get("Authorization") == "Bearer tok1":
+            return 401, {}, "{}"
+        msg = json.loads(body)
+        if msg["method"] == "initialize":
+            return 200, {"mcp-session-id": "S1"}, json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+        if "id" not in msg:
+            return 202, {}, ""
+        name, args = msg["params"]["name"], msg["params"]["arguments"]
+        self.last = (name, args)
+        data = {"get_accounts": {"data": [{"id": 77, "login": 14388537, "balance": 15001.7, "equity": 15001.7, "plan": {"title": "Stellar 2-Step 15K"}}]},
+                "get_account_overview": {"objectives": {"daily_loss": {"daily_loss_till_now": 750.0}}},
+                "get_account_payout_terms": {"profit_split": {"percentage": 80}},
+                "get_payout_history_v2": {"payouts_data": {"data": [{"disbursed_at": "15 Dec 2026", "payment_method": "riseworks", "amount": 849.68, "status": "Disbursed", "login": 14388537}]}},
+                "search_knowledge": {"results": [{"article_title": "Daily Loss Limit", "snippet": "5% per day", "article_url": "https://help"}]}}[name]
+        return 200, {}, "event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": json.dumps(data)}]}}) + "\n\n"
+
+
+def test_fundednext_signin_and_read_only_questions(tmp_path, monkeypatch):
+    fake = _FakeFN()
+    monkeypatch.setattr(ca, "fn_http", fake)
+    monkeypatch.setattr(ca, "FN_BASE", "https://fn.test")
+    ca._FN_STATE.clear(); ca._FN_SESSION.clear()
+    assert ca.fn_status(data_dir=tmp_path) == {"connected": False, "scope": "mcp:read"}
+    assert ca.fn_ask("balance?", data_dir=tmp_path)[0] == 409
+    code, out = ca.fn_connect({"Host": "site.example"}, data_dir=tmp_path)
+    assert code == 200 and "scope=mcp%3Aread" in out["url"] and "code_challenge_method=S256" in out["url"]
+    from urllib.parse import parse_qs, urlsplit as us
+    q = parse_qs(us(out["url"]).query)
+    assert q["redirect_uri"] == ["https://site.example/oauth/fn/callback"]
+    assert ca.fn_callback({"state": ["bad"], "code": ["the-code"]}, data_dir=tmp_path)[0] is False        # unknown state refused
+    assert ca.fn_callback({"state": q["state"], "code": ["the-code"]}, data_dir=tmp_path) == (True, "")
+    assert ca.fn_callback({"state": q["state"], "code": ["the-code"]}, data_dir=tmp_path)[0] is False     # state is single use
+    assert ca.fn_status(data_dir=tmp_path)["connected"] is True
+    status, out = ca.fn_ask("how much of my daily loss limit is left?", data_dir=tmp_path)
+    titles = [b["title"] for b in out["blocks"]]
+    assert status == 200 and "Account 14388537: limits and progress" in titles and "FundedNext knowledge base" in titles
+    assert any("daily loss till now: 750.0" in ln for b in out["blocks"] for ln in b["lines"])
+    status, out = ca.fn_ask("show my payout history", data_dir=tmp_path)
+    lines = [ln for b in out["blocks"] for ln in b["lines"]]
+    assert any("849.68" in ln for ln in lines) and any("profit split.percentage: 80" in ln for ln in lines)
+    with pytest.raises(PermissionError):
+        ca.fn_call("initiate_payout_withdrawal", {}, data_dir=tmp_path)                                       # nothing that moves money
+    fake.expired = True                                                                                       # old token rejected -> refresh path
+    d = ca._fn_load(tmp_path); d["expires_at"] = 0; ca._fn_save(d, tmp_path)
+    assert ca.fn_ask("balance", data_dir=tmp_path)[0] == 200 and ca._fn_load(tmp_path)["access_token"] == "tok2"
+    assert ca.fn_disconnect(data_dir=tmp_path)[0] == 200 and ca.fn_status(data_dir=tmp_path)["connected"] is False
+    assert "access_token" not in ca._fn_load(tmp_path)

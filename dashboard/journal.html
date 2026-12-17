@@ -928,6 +928,8 @@ canvas.draw.armed.over { cursor: move; }
 
 <div id="tab-ask" class="page classic" hidden>
   <header class="masthead"><div class="orn">Your data, searched</div><h1>Ask</h1></header>
+  <section class="card"><div class="need"><span id="fnstat">FundedNext: checking...</span><span><button type="button" class="btn" id="fnbtn">Connect FundedNext</button></span></div>
+    <p class="mut" id="fnnote">Sign in to FundedNext once (read-only). Then your questions also get FundedNext's own numbers and rules: balance, loss limits, payouts, payout terms and its knowledge base. It cannot request payouts or change anything.</p></section>
   <section class="card"><div id="astat" class="mut"></div>
     <div id="alog" style="display:flex;flex-direction:column;gap:10px;margin:12px 0;max-height:52vh;overflow:auto"></div>
     <div style="display:flex;gap:8px"><input id="aq2" style="flex:1" placeholder="Ask about your rules, trades, payouts, notes..." autocomplete="off"><button type="button" class="btn" id="asend">Ask</button></div>
@@ -1323,7 +1325,11 @@ $('capp').onclick=e=>{const b=e.target.closest('[data-app]');if(!b)return;$('cap
 const NLC=String.fromCharCode(10);let askBusy=false,KDOCS=[];
 const jpost=(u,o)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)}).then(r=>r.json().then(j=>({ok:r.ok,j})));
 const ruleDocs=()=>['fundednext','ftmo-std','ftmo-swing','fundingpips'].filter(k=>RULES[k]).map(k=>{const r=RULES[k];return{title:r.title+' rules',text:'Source: '+r.source+NLC+'Checked 4 Dec 2026.'+NLC+r.lines.map(x=>x[0]+': '+x[1]).join(NLC)}});
-async function drawAsk(){try{const d=await (await fetch('/api/knowledge',{cache:'no-store'})).json();KDOCS=d.docs||[];
+let FNC=false;
+async function drawFn(){try{const d=await (await fetch('/api/fn/status',{cache:'no-store'})).json();FNC=!!d.connected;$('fnstat').textContent=FNC?'FundedNext: connected (read-only)':'FundedNext: not connected';$('fnbtn').textContent=FNC?'Disconnect':'Connect FundedNext'}catch(e){$('fnstat').textContent='FundedNext: unavailable'}}
+$('fnbtn').onclick=async()=>{if(FNC){await jpost('/api/fn/disconnect',{});toast('FundedNext disconnected.');drawFn();return}
+const r=await jpost('/api/fn/connect',{});if(r.ok&&r.j.url)location.href=r.j.url;else toast(r.j.error||'Could not start the sign-in.')};
+async function drawAsk(){drawFn();try{const d=await (await fetch('/api/knowledge',{cache:'no-store'})).json();KDOCS=d.docs||[];
 for(const r of ruleDocs()){const h=KDOCS.find(x=>x.title===r.title);if(!h||h.text!==r.text)await jpost('/api/knowledge',r)}
 if(ruleDocs().some(r=>!KDOCS.find(x=>x.title===r.title&&x.text===r.text))){KDOCS=(await (await fetch('/api/knowledge',{cache:'no-store'})).json()).docs||[]}
 $('astat').textContent=d.ai?`AI answers on (up to ${d.limit} a day). ${KDOCS.length} documents searched, plus your live accounts, journal, notes and payouts.`:`Search only: no AI key on the server yet, so you get the best matching passages. ${KDOCS.length} documents searched.`;
@@ -1331,7 +1337,11 @@ $('klist').innerHTML=KDOCS.map(k=>`<div class="need"><span>${esc(k.title)} <span
 function bubble(t,who,src){const d=document.createElement('div');d.style.cssText='white-space:pre-wrap;padding:10px 12px;border:1px solid var(--border);border-radius:10px;max-width:92%;'+(who==='me'?'align-self:flex-end;background:var(--surface-2)':'align-self:flex-start');d.textContent=t;
 if(src&&src.length){const s=document.createElement('div');s.className='muted small';s.style.marginTop='6px';s.textContent='From: '+src.join(', ');d.appendChild(s)}$('alog').appendChild(d);$('alog').scrollTop=1e9;return d}
 async function sendAsk(){const q=$('aq2').value.trim();if(!q||askBusy)return;askBusy=true;$('aq2').value='';bubble(q,'me');const w=bubble('Searching...','ai');
-try{const r=await jpost('/api/ask',{question:q});w.remove();bubble(r.ok?r.j.answer:(r.j.error||'Failed'),'ai',r.ok?r.j.sources:null)}catch(e){w.remove();bubble('Could not reach the server.','ai')}askBusy=false}
+try{const [r,f]=await Promise.all([jpost('/api/ask',{question:q}),FNC?jpost('/api/fn/ask',{question:q}):Promise.resolve(null)]);w.remove();
+if(f&&f.ok){f.j.blocks.forEach(b=>bubble(b.title+NLC+b.lines.join(NLC),'ai',['FundedNext']));(f.j.notes||[]).forEach(n=>bubble(n,'ai'))}
+else if(f){bubble(f.j.error||'FundedNext failed.','ai');if(/Connect/.test(f.j.error||''))drawFn()}
+const mine=r.ok&&(r.j.mode==='ai'||(r.j.sources||[]).some(x=>/^(Live account|Journal|Recent trades|Payouts|Note on)/.test(x)));
+if(!(f&&f.ok)||mine||!r.ok)bubble(r.ok?r.j.answer:(r.j.error||'Failed'),'ai',r.ok?r.j.sources:null)}catch(e){w.remove();bubble('Could not reach the server.','ai')}askBusy=false}
 $('asend').onclick=sendAsk;$('aq2').onkeydown=e=>{if(e.key==='Enter')sendAsk()};
 $('achips2').onclick=e=>{const b=e.target.closest('[data-q]');if(b){$('aq2').value=b.dataset.q;sendAsk()}};
 $('ksave').onclick=async()=>{const title=$('ktitle').value.trim(),text=$('ktext').value;if(!title){toast('Give it a title.');return}
